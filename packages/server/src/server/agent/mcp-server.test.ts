@@ -274,6 +274,7 @@ function buildAgentManagerSpies() {
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
+    isHoldingPromptsForCompaction: vi.fn().mockReturnValue(false),
     steerOrReplaceActiveTurn: async () => ({ status: "inactive" as const }),
     tryRunOutOfBand: vi.fn().mockReturnValue(false),
     subscribe: vi.fn().mockReturnValue(() => {}),
@@ -2933,7 +2934,7 @@ describe("create_agent MCP tool", () => {
     });
 
     expect(response.structuredContent.guidance).toBe(
-      "You will get notified when the created agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.",
+      "You will get notified when the created agent ends its turn, errors, or needs permission. The notification reports a settled turn, not task completion, and delegated work may remain; verify the child's result before treating its task as done. Do not poll for status; continue with other work until the notification arrives.",
     );
   });
 
@@ -2974,7 +2975,7 @@ describe("create_agent MCP tool", () => {
         const parentPrompts = parentClient.sessions[0]!.prompts;
         expect(parentPrompts).toHaveLength(1);
         expect(parentPrompts[0]).toContain(childId);
-        expect(parentPrompts[0]).toContain("finished");
+        expect(parentPrompts[0]).toContain("ended its turn");
       });
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
@@ -4171,7 +4172,7 @@ describe("send_agent_prompt MCP tool", () => {
         await vi.waitFor(() => {
           expect(parentClient.sessions[0]!.prompts).toHaveLength(1);
           expect(parentClient.sessions[0]!.prompts[0]).toContain(
-            `Agent ${child.id} (Retry child) ${failure ? "errored" : "finished"}.`,
+            `Agent ${child.id} (Retry child) ${failure ? "errored" : "ended its turn"}.`,
           );
           expect(parentClient.sessions[0]!.prompts[0]).not.toContain("Old task failed");
         });
@@ -4238,7 +4239,7 @@ describe("send_agent_prompt MCP tool", () => {
           childClient.sessions[0]!.finishTurn("Ongoing task done");
           await vi.waitFor(() => {
             expect(parentClient.sessions[0]!.prompts).toHaveLength(1);
-            expect(parentClient.sessions[0]!.prompts[0]).toContain("finished.");
+            expect(parentClient.sessions[0]!.prompts[0]).toContain("ended its turn.");
           });
         } else {
           childClient.sessions[0]!.rejectNextTurnStart(new Error("Requested turn could not start"));
@@ -4309,7 +4310,7 @@ describe("send_agent_prompt MCP tool", () => {
         const parentPrompts = parentClient.sessions[0]!.prompts;
         expect(parentPrompts).toHaveLength(1);
         expect(parentPrompts[0]).toContain(child.id);
-        expect(parentPrompts[0]).toContain("finished");
+        expect(parentPrompts[0]).toContain("ended its turn");
       });
     } finally {
       vi.useRealTimers();
@@ -4367,7 +4368,7 @@ describe("send_agent_prompt MCP tool", () => {
 
       function finishNotifications() {
         return (parentClient.sessions[0]?.prompts ?? []).filter((prompt) =>
-          prompt.includes(`Agent ${childId} (Busy Child) finished.`),
+          prompt.includes(`Agent ${childId} (Busy Child) ended its turn.`),
         );
       }
       await vi.waitFor(() => expect(finishNotifications()).not.toHaveLength(0));
@@ -4436,7 +4437,7 @@ describe("send_agent_prompt MCP tool", () => {
         const parentPrompts = parentClient.sessions[0]!.prompts;
         expect(parentPrompts).toHaveLength(1);
         expect(parentPrompts[0]).toContain(child.id);
-        expect(parentPrompts[0]).toContain("finished");
+        expect(parentPrompts[0]).toContain("ended its turn");
       });
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
@@ -4505,7 +4506,7 @@ describe("send_agent_prompt MCP tool", () => {
         const parentPrompts = parentClient.sessions[0]!.prompts;
         expect(parentPrompts).toHaveLength(1);
         expect(parentPrompts[0]).toContain(child.id);
-        expect(parentPrompts[0]).toContain("finished");
+        expect(parentPrompts[0]).toContain("ended its turn");
       });
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
@@ -4572,7 +4573,7 @@ describe("send_agent_prompt MCP tool to an OMP child", () => {
     await vi.waitFor(() => {
       expect(parentClient.sessions[0]!.prompts).toHaveLength(1);
       expect(parentClient.sessions[0]!.prompts[0]).toContain(
-        `Agent ${childId} (OMP child) finished.`,
+        `Agent ${childId} (OMP child) ended its turn.`,
       );
     });
   }
@@ -5896,7 +5897,8 @@ describe("agent profile listing MCP tool", () => {
 
     const response = await tool.handler({});
 
-    // The config store holds profiles with `options` only; the tool reports them as stored.
+    // The config store holds profiles with `options` only; the tool reports them as stored
+    // plus a ready-to-use create_agent argument bundle.
     expect(response.structuredContent).toEqual({
       profiles: [
         {
@@ -5908,9 +5910,119 @@ describe("agent profile listing MCP tool", () => {
           thinkingOptionId: "high",
           options: { fast_mode: true },
           notes: "Use for UI work: components, layout, design tokens. Not for backend.",
+          createAgentArgs: {
+            provider: "claude/claude-test-model",
+            settings: {
+              modeId: "bypassPermissions",
+              thinkingOptionId: "high",
+              features: { fast_mode: true },
+            },
+          },
         },
       ],
     });
+  });
+
+  it("materializes profile createAgentArgs through create_agent validation and handler", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.createAgent.mockResolvedValue({
+      id: "agent-from-profile",
+      provider: "pi",
+      cwd: process.cwd(),
+      workspaceId: "workspace-created",
+      lifecycle: "idle",
+      currentModeId: null,
+      availableModes: [],
+      config: { title: "Profile agent" },
+    } as ManagedAgent);
+    const profiles: AgentProfile[] = [
+      {
+        id: "deepseek",
+        name: "DeepSeek worker",
+        provider: "pi",
+        model: "fireworks/accounts/fireworks/models/deepseek-v4p1-flash",
+        modeId: "auto",
+        thinkingOptionId: "high",
+        options: { fast_mode: true },
+      },
+      {
+        id: "minimal",
+        name: "Minimal",
+        provider: "claude",
+        model: "claude-test-model",
+      },
+      {
+        id: "modelless",
+        name: "Modelless",
+        provider: "claude",
+      },
+    ];
+    const providerSnapshot = createOpenCodeManager();
+    providerSnapshot.stub.resolveCreateConfig.mockImplementation(async (input) => {
+      const options = input as {
+        requestedMode?: string;
+        providerOptions?: Record<string, unknown>;
+      };
+      return { modeId: options.requestedMode, providerOptions: options.providerOptions };
+    });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: providerSnapshot.manager,
+      daemonConfigStore: daemonConfigStoreStub(profiles),
+      ensureWorkspaceForCreate: async () => "workspace-created",
+      logger,
+    });
+
+    const listed = await registeredTool(server, "list_profiles").handler({});
+    const listedProfiles = z
+      .array(z.record(z.string(), z.unknown()))
+      .parse(listed.structuredContent.profiles);
+    const deepseek = listedProfiles.find((profile) => profile.id === "deepseek")!;
+    expect(deepseek.createAgentArgs).toEqual({
+      provider: "pi/fireworks/accounts/fireworks/models/deepseek-v4p1-flash",
+      settings: {
+        modeId: "auto",
+        thinkingOptionId: "high",
+        features: { fast_mode: true },
+      },
+    });
+
+    await invokeToolWithParsedInput(registeredTool(server, "create_agent"), {
+      ...(deepseek.createAgentArgs as Record<string, unknown>),
+      title: "Profile agent",
+      initialPrompt: "Do work",
+    });
+
+    expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "pi",
+        model: "fireworks/accounts/fireworks/models/deepseek-v4p1-flash",
+        modeId: "auto",
+        thinkingOptionId: "high",
+        providerOptions: { fast_mode: true },
+      }),
+      undefined,
+      expect.objectContaining({ workspaceId: "workspace-created" }),
+    );
+
+    const minimal = listedProfiles.find((profile) => profile.id === "minimal")!;
+    expect(minimal.createAgentArgs).toEqual({ provider: "claude/claude-test-model" });
+
+    await invokeToolWithParsedInput(registeredTool(server, "create_agent"), {
+      ...(minimal.createAgentArgs as Record<string, unknown>),
+      title: "Minimal agent",
+      initialPrompt: "Do work",
+    });
+
+    expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "claude", model: "claude-test-model" }),
+      undefined,
+      expect.objectContaining({ workspaceId: "workspace-created" }),
+    );
+
+    const modelless = listedProfiles.find((profile) => profile.id === "modelless")!;
+    expect(modelless.createAgentArgs).toBeNull();
   });
 
   it("returns an empty array when no profiles are configured", async () => {
@@ -6900,7 +7012,7 @@ describe("local durable finish subscription MCP wiring", () => {
         expect(serverSubscriptionRecords.get(server)!.size).toBe(1);
         expect(prompts()).not.toContain("finished.");
         childClient.sessions[0]!.finishTurn("Permission work complete");
-        await vi.waitFor(() => expect(prompts()).toContain("finished."));
+        await vi.waitFor(() => expect(prompts()).toContain("ended its turn."));
         expect(prompts()).toContain("Permission work complete");
         expect(permissionIds()).toEqual(["first", "second"]);
         await vi.waitFor(() => expect(serverSubscriptionRecords.get(server)!.size).toBe(0));

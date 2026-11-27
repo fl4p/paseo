@@ -76,13 +76,15 @@ paseo script stop <name> [--cwd <path> | --workspace <workspace-id>]
 
 **`create_agent`** — required: `title`, `provider` (`claude/opus`, `codex/gpt-5.4`, …), `initialPrompt`. Optional: `workspaceId`, `notifyOnFinish`, `settings`, `labels`. Returns `{ agentId, workspaceId, … }`.
 
-Initial runtime settings live under `settings`: `modeId`, `thinkingOptionId`, and provider-specific `features`. Agent profiles are the preferred source for these values. For Codex fast mode, pass `settings: { features: { "fast_mode": true } }` when creating the agent.
+Initial runtime settings live under `settings`: `modeId`, `thinkingOptionId`, and provider-specific `features`. Agent profiles are the preferred source for these values: a profile's `createAgentArgs` is already the `provider` plus `settings` pair this call needs. For Codex fast mode, pass `settings: { features: { "fast_mode": true } }` when creating the agent.
 
 Agent-scoped creation always creates your subagent. On your own host, omit `workspaceId` to use your current workspace. On another host, first list or create a workspace with that `serverId`, then pass its `workspaceId` and the same `serverId` to `create_agent`. Placement never changes parentage.
 
 Detach is an explicit user action in the subagents track, not an agent tool. A cross-workspace child remains your subagent even though it also appears as a normal tab in its workspace.
 
-Agent-scoped `create_agent` defaults `notifyOnFinish` to true. Set it to `false` when you want explicit reporting or no completion callback.
+Paseo's parent relationship (`paseo.parent-agent-id`) and a provider's own supervisor/subagent tools are separate systems. Pi's `contact_supervisor` and native subagents, for example, run inside the Pi runtime; they do not automatically become independent Paseo `create_agent` sessions with their own agent IDs, and they do not share Paseo's parent notification contract. Provider-specific UI can still surface them in Paseo. When the user needs tracked delegation, prefer doing the work directly or creating a Paseo-visible worker with `create_agent`; reach for provider-native delegation when the user asks for it.
+
+Agent-scoped `create_agent` defaults `notifyOnFinish` to true. Set it to `false` when you want explicit reporting or no turn notification.
 
 **`send_agent_prompt`** — `{ agentId, prompt, activeTurnBehavior? }`. Use for follow-ups to an existing agent. Agent-scoped calls default to `steer`; top-level calls default to `interrupt`. Set `activeTurnBehavior` to `steer` or `interrupt` to override the default. Steering falls back to interruption when unavailable. CLI agent sends use the same defaults and accept `--behavior steer|interrupt`. Agent-scoped calls return a queued receipt immediately; messages to each recipient deliver after two quiet seconds. Top-level calls return after dispatch acknowledgement. Agent-scoped calls default `notifyOnFinish` to true; top-level calls have no parent callback.
 
@@ -96,14 +98,7 @@ Agent-scoped `create_agent` defaults `notifyOnFinish` to true. Set it to `false`
 
 **`list_profiles`** — named launch bundles configured by the human. Before choosing how to launch a delegated agent, call this tool and read every profile's `notes`. Pick a named profile the user requested, or the profile whose notes best match the work.
 
-There is no `profile` parameter on `create_agent`. Materialize the selected profile into the call:
-
-- combine `provider` and `model` as the `provider/model` value for `create_agent.provider`
-- copy `modeId` to `settings.modeId`
-- copy `thinkingOptionId` to `settings.thinkingOptionId`
-- copy `featureValues` to `settings.features`
-
-Omit absent values. Do not remember a selected profile or infer drift later; a profile is only launch configuration.
+There is no `profile` parameter on `create_agent`. Each profile returns a ready-to-use `createAgentArgs`: pass it through with `title` and `initialPrompt` added. Its `provider` is the profile's `provider` and `model` combined as `provider/model`, and its `settings` carries `modeId`, `thinkingOptionId`, and `features` when the profile sets them. A profile with no `model` returns `createAgentArgs: null`; choose a model with `list_models` before creating. Do not recombine the fields by hand, and do not remember a selected profile or infer drift later; a profile is only launch configuration.
 
 If no profile fits, or no profiles are configured, use the provider discovery tools below rather than guessing. Tell the user when you fall back because no configured profile fits.
 
@@ -127,7 +122,7 @@ Schedules have the full list/inspect/update/pause/resume/run-once/log/delete sur
 
 ## Waiting
 
-When you create or prompt a subagent, `notifyOnFinish` defaults to `true` and reports completion, errors, or permission requests, including across hosts.
+When you create or prompt a subagent, `notifyOnFinish` defaults to `true` and reports when the child's turn ends, errors, or requests permission, including across hosts. The notification reports a settled turn, not task completion: the child may have stopped mid-task, so inspect its result before treating the delegated work as done.
 Finish your turn and wait for that notification instead of polling.
 If you want an explicit reply with `send_agent_prompt`, have the sender check `list_hosts` for the recipient’s server before setting `notifyOnFinish: false`.
 

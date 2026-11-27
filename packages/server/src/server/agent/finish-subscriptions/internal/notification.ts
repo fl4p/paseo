@@ -40,8 +40,15 @@ export function formatFinishNotificationBody(params: FinishNotificationBodyInput
         : `Could not observe child agent ${params.childAgentId} on host ${params.serverId} after three failed attempts.`;
     return `${host}\n\nStatus of child agent ${params.childAgentId} (${params.title}) is unknown.\n\nServer: ${params.serverId}\n\nThis finish subscription has ended. Reassess the delegated work; reconnecting will not resume notifications.`;
   }
-  const statusLine = `Agent ${params.childAgentId} (${params.title}) ${params.reason}.`;
+  const statusLine = `Agent ${params.childAgentId} (${params.title}) ${
+    params.reason === "finished" ? "ended its turn" : params.reason
+  }.`;
   const sections = [statusLine];
+  if (params.reason === "finished") {
+    sections.push(
+      "End of turn is not task completion: the agent may have stopped mid-task and delegated work may remain.",
+    );
+  }
   if (params.serverId) sections.push(`Server: ${params.serverId}`);
   if (params.reason === "needs permission" && params.permissionRequest) {
     sections.push(

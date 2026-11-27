@@ -409,7 +409,7 @@ describe("Suite A: Core Fixes", () => {
             event: "finished",
           });
           expect(parseAgentMessage(callerPrompts[0]).text).toContain(
-            "Notification child) finished.",
+            "Notification child) ended its turn.",
           );
           await waitFor({
             timeoutMs: 10000,
@@ -1104,7 +1104,15 @@ describe("Suite D: Provider Tools", () => {
   test("list_profiles returns configured agent profiles, including notes", async () => {
     const payload = await callToolStructured(topLevelClient, "list_profiles");
     const profiles = recordArr(payload.profiles);
-    expect(profiles).toEqual([seededAgentProfile]);
+    expect(profiles).toEqual([
+      {
+        ...seededAgentProfile,
+        createAgentArgs: {
+          provider: "claude/claude-test-model",
+          settings: { modeId: "bypassPermissions" },
+        },
+      },
+    ]);
   });
 });
 
