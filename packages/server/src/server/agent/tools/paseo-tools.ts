@@ -1643,7 +1643,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt; when a configured agent profile fits the task, take provider and settings from its createAgentArgs in list_profiles instead of guessing. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt; when a configured agent profile fits the task, spread its createAgentArgs from list_profiles into this call instead of guessing. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -3127,12 +3127,14 @@ function createToolCatalog(
       description:
         "List agent profiles: named provider/model/mode bundles a human configured for specific " +
         "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
-        "delegating, then pass its `createAgentArgs` to create_agent, adding `title` and " +
-        "`initialPrompt` (there is no `profile` parameter). `createAgentArgs.provider` is the " +
-        "combined provider/model; `createAgentArgs.settings` carries `modeId`, " +
-        "`thinkingOptionId`, and `features` when the profile sets them. A profile without a " +
-        "model returns `createAgentArgs: null`; pick a model with `list_models` first. Returns " +
-        "an empty list if none are configured.",
+        "delegating. A profile without a model returns `createAgentArgs: null`; pick a model with " +
+        "`list_models` first. Otherwise spread its `createAgentArgs` into create_agent with " +
+        "`title` and `initialPrompt` added, for example " +
+        '`create_agent({ ...profile.createAgentArgs, title: "...", initialPrompt: "..." })`; there is no ' +
+        "`profile` parameter and no nested `createAgentArgs` parameter. " +
+        "`createAgentArgs.provider` is the combined provider/model; " +
+        "`createAgentArgs.settings` carries `modeId`, `thinkingOptionId`, and `features` when " +
+        "the profile sets them. Returns an empty list if none are configured.",
       inputSchema: {},
       outputSchema: {
         profiles: z.array(AgentProfileWithCreateAgentArgsSchema),

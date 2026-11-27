@@ -98,7 +98,13 @@ Agent-scoped `create_agent` defaults `notifyOnFinish` to true. Set it to `false`
 
 **`list_profiles`** — named launch bundles configured by the human. Before choosing how to launch a delegated agent, call this tool and read every profile's `notes`. Pick a named profile the user requested, or the profile whose notes best match the work.
 
-There is no `profile` parameter on `create_agent`. Each profile returns a ready-to-use `createAgentArgs`: pass it through with `title` and `initialPrompt` added. Its `provider` is the profile's `provider` and `model` combined as `provider/model`, and its `settings` carries `modeId`, `thinkingOptionId`, and `features` when the profile sets them. A profile with no `model` returns `createAgentArgs: null`; choose a model with `list_models` before creating. Do not recombine the fields by hand, and do not remember a selected profile or infer drift later; a profile is only launch configuration.
+There is no `profile` parameter on `create_agent`. Each profile returns a ready-to-use `createAgentArgs` object, or `null` when the profile has no `model`; pick a model with `list_models` before creating. Spread it into the call and add `title` and `initialPrompt`; `create_agent` has no nested `createAgentArgs` parameter:
+
+```js
+create_agent({ ...profile.createAgentArgs, title: "...", initialPrompt: "..." });
+```
+
+`createAgentArgs.provider` is the profile's `provider` and `model` combined as `provider/model`, and `createAgentArgs.settings` carries `modeId`, `thinkingOptionId`, and `features` when the profile sets them. Do not recombine the fields by hand, and do not remember a selected profile or infer drift later; a profile is only launch configuration.
 
 If no profile fits, or no profiles are configured, use the provider discovery tools below rather than guessing. Tell the user when you fall back because no configured profile fits.
 
