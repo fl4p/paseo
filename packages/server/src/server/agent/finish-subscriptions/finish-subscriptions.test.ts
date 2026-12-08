@@ -14,6 +14,7 @@ import {
   type FinishObservation,
   type FinishSubscriptions,
 } from "./index.js";
+import { finishNotificationEvents, formatFinishNotificationBody } from "./internal/notification.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -294,6 +295,20 @@ test("dispatch failure retains intent and retries the ordinary finish notificati
   await expect.poll(async () => (await state.store.list()).length).toBe(0);
 });
 
+test("end-of-turn notification reports a settled turn, not task completion, and keeps the finished event", () => {
+  const body = formatFinishNotificationBody({
+    childAgentId: "child",
+    title: "Child",
+    reason: "finished",
+    lastAssistantMessage: null,
+  });
+  expect(body).toContain("Agent child (Child) ended its turn.");
+  expect(body).toContain("not task completion");
+  expect(body).not.toContain("finished");
+  // The wire discriminator is unchanged so older clients still parse it.
+  expect(finishNotificationEvents.finished).toBe("finished");
+});
+
 test("error and missing-child notifications never claim successful completion", async () => {
   const state = await scenario();
   await state.service.register(intent);
@@ -368,7 +383,7 @@ test("connecting does not spend the remote failure budget and recovery before th
   expect(state.delivery.prompts).toEqual([]);
   state.observation.waits[6]!.result.resolve(outcome("idle"));
   await until(() => state.delivery.prompts.length === 1);
-  expect(state.delivery.prompts[0]).toContain("finished.");
+  expect(state.delivery.prompts[0]).toContain("ended its turn.");
 });
 
 test("removed-host notice retries parent dispatch without observing again or deleting unacknowledged intent", async () => {
@@ -397,7 +412,7 @@ test("failed removal after dispatch acknowledgment retries only storage, preserv
   state.delivery.acknowledgments[0]!.resolve("steered");
   await expect.poll(async () => (await state.store.list()).length, { timeout: 10000 }).toBe(0);
   expect(state.delivery.prompts).toHaveLength(1);
-  expect(state.delivery.prompts[0]).toContain("finished.");
+  expect(state.delivery.prompts[0]).toContain("ended its turn.");
   expect(state.observation.waits).toHaveLength(1);
 });
 

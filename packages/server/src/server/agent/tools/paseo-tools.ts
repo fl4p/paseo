@@ -16,7 +16,11 @@ import type { Logger } from "pino";
 
 import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-types.js";
 import type { AgentManager } from "../agent-manager.js";
-import { ActiveTurnBehaviorSchema, AgentProfileSchema } from "@getpaseo/protocol/messages";
+import {
+  ActiveTurnBehaviorSchema,
+  AgentProfileSchema,
+  type AgentProfile,
+} from "@getpaseo/protocol/messages";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import {
@@ -1109,6 +1113,38 @@ function createToolCatalog(
         .describe("Provider-specific feature values, for example { fast_mode: true } for Codex."),
     })
     .strict();
+  const ProfileCreateAgentArgsSchema = z
+    .object({
+      provider: ProviderModelInputSchema.describe(
+        "Combined provider/model for create_agent, for example codex/gpt-5.4. Model IDs may contain slashes.",
+      ),
+      settings: CreateAgentSettingsInputSchema.optional(),
+    })
+    .strict();
+  const AgentProfileWithCreateAgentArgsSchema = AgentProfileSchema.extend({
+    createAgentArgs: ProfileCreateAgentArgsSchema.nullable().describe(
+      "Ready-to-use create_agent arguments for this profile; null when the profile has no model, so pick a model with list_models before creating. Add title and initialPrompt to the args.",
+    ),
+  });
+  function buildProfileCreateAgentArgs(
+    profile: AgentProfile,
+  ): z.infer<typeof ProfileCreateAgentArgsSchema> | null {
+    const provider = profile.provider?.trim();
+    const model = profile.model?.trim();
+    if (!provider || !model) {
+      return null;
+    }
+    const settings: z.infer<typeof CreateAgentSettingsInputSchema> = {};
+    if (profile.modeId) settings.modeId = profile.modeId;
+    if (profile.thinkingOptionId) settings.thinkingOptionId = profile.thinkingOptionId;
+    if (profile.options && Object.keys(profile.options).length > 0) {
+      settings.features = profile.options;
+    }
+    return {
+      provider: `${provider}/${model}`,
+      ...(Object.keys(settings).length > 0 ? { settings } : {}),
+    };
+  }
   const UpdateAgentSettingsInputSchema = z
     .object({
       modeId: z.string().optional().describe("Session mode ID."),
@@ -1233,7 +1269,7 @@ function createToolCatalog(
       .optional()
       .default(true)
       .describe(
-        "Get notified when the created agent finishes, errors, or needs permission. Set false for explicit reporting or no completion callback.",
+        "Get notified when the created agent ends its turn, errors, or needs permission. A settled turn is not task completion; delegated work may remain. Set false for explicit reporting.",
       ),
   };
   const canonicalTopLevelInputSchema = {
@@ -1243,7 +1279,7 @@ function createToolCatalog(
       .optional()
       .default(false)
       .describe(
-        "Agent-scoped only: get notified when the created agent finishes, errors, or needs permission.",
+        "Agent-scoped only: get notified when the created agent ends its turn, errors, or needs permission.",
       ),
   };
   const legacyAgentToAgentInputSchema = {
@@ -1294,7 +1330,7 @@ function createToolCatalog(
       .optional()
       .default(true)
       .describe(
-        "Get notified when the prompted agent finishes, errors, or needs permission. Set false for explicit reporting or no completion callback.",
+        "Get notified when the prompted agent ends its turn, errors, or needs permission. A settled turn is not task completion; delegated work may remain. Set false for explicit reporting.",
       ),
   };
   const topLevelSendAgentPromptInputSchema = {
@@ -1304,7 +1340,7 @@ function createToolCatalog(
       .optional()
       .default(false)
       .describe(
-        "Agent-scoped only: get notified when the prompted agent finishes, errors, or needs permission.",
+        "Agent-scoped only: get notified when the prompted agent ends its turn, errors, or needs permission.",
       ),
   };
   const sendAgentPromptInputSchema =
@@ -1607,7 +1643,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt; when a configured agent profile fits the task, spread its createAgentArgs from list_profiles into this call instead of guessing. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -1676,7 +1712,7 @@ function createToolCatalog(
       const currentSnapshot = agentManager.getAgent(snapshot.id) ?? snapshot;
       const guidance =
         callerAgentId && notifyOnFinish && initialPromptStarted
-          ? "You will get notified when the created agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives."
+          ? "You will get notified when the created agent ends its turn, errors, or needs permission. The notification reports a settled turn, not task completion, and delegated work may remain; verify the child's result before treating its task as done. Do not poll for status; continue with other work until the notification arrives."
           : "Creation acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
       const response = {
         content: [],
@@ -1961,7 +1997,7 @@ function createToolCatalog(
   }
 
   const PROMPTED_AGENT_NOTIFICATION_GUIDANCE =
-    "You will get notified when the prompted agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.";
+    "You will get notified when the prompted agent ends its turn, errors, or needs permission. The notification reports a settled turn, not task completion, and delegated work may remain; verify the child's result before treating its task as done. Do not poll for status; continue with other work until the notification arrives.";
 
   registerTool(
     "send_agent_prompt",
@@ -3092,19 +3128,31 @@ function createToolCatalog(
       description:
         "List agent profiles: named provider/model/mode bundles a human configured for specific " +
         "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
-        "delegating, then copy its `provider`, `model`, `modeId`, `thinkingOptionId`, and " +
-        "`options` into create_agent as `settings.features` (there is no `profile` parameter). " +
-        "Returns an empty list if none are configured.",
+        "delegating. A profile without a model returns `createAgentArgs: null`; pick a model with " +
+        "`list_models` first. Otherwise spread its `createAgentArgs` into create_agent with " +
+        "`title` and `initialPrompt` added, for example " +
+        '`create_agent({ ...profile.createAgentArgs, title: "...", initialPrompt: "..." })`; there is no ' +
+        "`profile` parameter and no nested `createAgentArgs` parameter. " +
+        "`createAgentArgs.provider` is the combined provider/model; " +
+        "`createAgentArgs.settings` carries `modeId`, `thinkingOptionId`, and `features` when " +
+        "the profile sets them. Returns an empty list if none are configured.",
       inputSchema: {},
       outputSchema: {
-        profiles: z.array(AgentProfileSchema),
+        profiles: z.array(AgentProfileWithCreateAgentArgsSchema),
       },
     },
     async () => {
       const profiles = daemonConfigStore?.get().agentProfiles ?? [];
+      const withCreateAgentArgs: Array<z.infer<typeof AgentProfileWithCreateAgentArgsSchema>> = [];
+      for (const profile of profiles) {
+        withCreateAgentArgs.push({
+          ...profile,
+          createAgentArgs: buildProfileCreateAgentArgs(profile),
+        });
+      }
       return {
         content: [],
-        structuredContent: ensureValidJson({ profiles }),
+        structuredContent: ensureValidJson({ profiles: withCreateAgentArgs }),
       };
     },
   );
