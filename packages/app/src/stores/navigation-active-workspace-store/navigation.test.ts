@@ -77,6 +77,37 @@ describe("workspace navigation", () => {
     expect(revealed).toEqual([null]);
   });
 
+  it("returns to the sidebar without revealing workspace content first", () => {
+    const surfaces: (string | undefined)[] = [];
+    let clearedSidebarReturn = 0;
+    const { deps, navigations } = createFakeDeps({
+      revealWorkspace: (_workspaceKey, surface) => surfaces.push(surface),
+      clearSettingsSidebarReturn: () => {
+        clearedSidebarReturn += 1;
+      },
+    });
+    navigateToWorkspace({ serverId: "server", workspaceId: "workspace", surface: "sidebar" }, deps);
+    expect(surfaces).toEqual(["sidebar"]);
+    expect(clearedSidebarReturn).toBe(0);
+    expect(navigations).toEqual(["/h/server/workspace/workspace"]);
+  });
+
+  it("clears any pending Settings sidebar return on explicit workspace navigation", () => {
+    const workspace = { id: "workspace" } as WorkspaceDescriptor;
+    let clearedSidebarReturn = 0;
+    const { deps } = createFakeDeps({
+      getSessionWorkspaces: () => new Map([[workspace.id, workspace]]),
+      clearSettingsSidebarReturn: () => {
+        clearedSidebarReturn += 1;
+      },
+    });
+    navigateToWorkspace(
+      { serverId: "server", workspaceId: "workspace", target: { kind: "agent", agentId: "root" } },
+      deps,
+    );
+    expect(clearedSidebarReturn).toBe(1);
+  });
+
   it("reveals an explicit target after opening instead of forcing center", () => {
     const workspace = { id: "workspace" } as WorkspaceDescriptor;
     const { deps, revealed } = createFakeDeps({

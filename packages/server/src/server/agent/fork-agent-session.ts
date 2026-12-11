@@ -24,7 +24,7 @@ export interface ForkAgentSessionDeps {
     config: AgentSessionConfig;
   }>;
   /** Read the source agent's timeline, used only to resolve a boundary. */
-  fetchTimeline(agentId: string): { epoch: string; rows: readonly AgentTimelineRow[] };
+  fetchTimeline(agentId: string): Promise<{ epoch: string; rows: readonly AgentTimelineRow[] }>;
   /**
    * Is a turn running on the source agent right now? A fork taken then reads a
    * transcript that is still being appended to, so it must be cut at the last
@@ -110,7 +110,7 @@ export async function forkAgentSessionNatively(
   const cwd = source.cwd;
 
   const workspaceId = request.workspaceId ?? source.workspaceId;
-  const boundaryMessageId = resolveBoundary(request, deps);
+  const boundaryMessageId = await resolveBoundary(request, deps);
   // Last point at which nothing has happened yet. Everything below this line
   // has to be rolled back by hand.
   await deps.validateForkTarget({ cwd, workspaceId });
@@ -289,14 +289,14 @@ async function withForkRollback<T>(
   }
 }
 
-function resolveBoundary(
+async function resolveBoundary(
   request: ForkAgentSessionRequest,
   deps: ForkAgentSessionDeps,
-): string | null {
+): Promise<string | null> {
   if (!request.boundaryCursor && !request.boundaryMessageId) {
     return null;
   }
-  const timeline = deps.fetchTimeline(request.agentId);
+  const timeline = await deps.fetchTimeline(request.agentId);
   return resolveForkBoundaryMessageId({
     rows: timeline.rows,
     cursorBoundary: request.boundaryCursor

@@ -13,7 +13,9 @@ function userRow(text: string, extra: { turnId?: string; seq?: number } = {}): S
     text,
     timestamp: at,
     ...(extra.turnId ? { turnId: extra.turnId } : {}),
-    ...(extra.seq !== undefined ? { timelineCursor: { epoch: "e1", seq: extra.seq } } : {}),
+    ...(extra.seq !== undefined
+      ? { timelineCursor: { epoch: "e1", seq: extra.seq, anchorSeq: extra.seq } }
+      : {}),
   };
 }
 

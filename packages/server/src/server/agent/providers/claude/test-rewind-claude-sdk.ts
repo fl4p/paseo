@@ -14,6 +14,7 @@ export class FakeClaudeSdk implements ClaudeRewindSdk {
   deleteSessionError: Error | null = null;
 
   private nextSessionId = "forked-session-1";
+  forkError: Error | null = null;
 
   setNextSessionId(sessionId: string): void {
     this.nextSessionId = sessionId;
@@ -25,6 +26,7 @@ export class FakeClaudeSdk implements ClaudeRewindSdk {
   ): Promise<{ sessionId: string }> {
     this.recordedForks.push({ upToMessageId: options?.upToMessageId });
     this.recordedForkCalls.push({ sessionId, upToMessageId: options?.upToMessageId });
+    if (this.forkError) throw this.forkError;
     return { sessionId: this.nextSessionId };
   }
 

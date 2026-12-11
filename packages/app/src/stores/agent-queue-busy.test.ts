@@ -29,7 +29,7 @@ const compactRow: StreamItem = {
   clientMessageId: "compact-row",
   text: "/compact",
   timestamp: at,
-  timelineCursor: { epoch: "e1", seq: 1 },
+  timelineCursor: { epoch: "e1", seq: 1, anchorSeq: 1 },
 };
 
 function compactionMarker(status: "loading" | "completed"): StreamItem {
@@ -38,7 +38,7 @@ function compactionMarker(status: "loading" | "completed"): StreamItem {
     id: `marker-${status}`,
     timestamp: at,
     status,
-    timelineCursor: { epoch: "e1", seq: 2 },
+    timelineCursor: { epoch: "e1", seq: 2, anchorSeq: 2 },
   };
 }
 

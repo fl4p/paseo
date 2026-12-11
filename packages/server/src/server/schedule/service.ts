@@ -13,7 +13,9 @@ import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
-import { ScheduleStore } from "./store.js";
+import { InvalidScheduleIdError, ScheduleStore } from "./store.js";
+
+export { InvalidScheduleIdError };
 import { computeNextRunAt, validateScheduleCadence } from "./cron.js";
 import { foldFeatureValues } from "../agent/option-controls.js";
 import type {
@@ -206,6 +208,23 @@ function mergeScheduleCadenceTimezone(
   return next;
 }
 
+// A repeated create that omits Archive on finish keeps the value saved on the
+// schedule, so re-registering it does not undo a choice made in the app.
+function mergeArchiveOnFinish(current: ScheduleTarget, next: ScheduleTarget): ScheduleTarget {
+  if (
+    current.type === "new-agent" &&
+    next.type === "new-agent" &&
+    next.config.archiveOnFinish === undefined &&
+    current.config.archiveOnFinish !== undefined
+  ) {
+    return {
+      ...next,
+      config: { ...next.config, archiveOnFinish: current.config.archiveOnFinish },
+    };
+  }
+  return next;
+}
+
 function buildRunOutput(params: {
   output: string | null;
   timelineText: string;
@@ -239,11 +258,12 @@ type ScheduleAgentManager = Pick<
     AgentManager,
     | "createAgentFromRecord"
     | "getRegisteredProviderIds"
-    | "hydrateTimelineFromProvider"
     | "resumeAgentFromPersistence"
     | "runAgent"
     | "waitForAgentEvent"
     | "waitForAgentClose"
+    | "setDaemonBackgroundWork"
+    | "removeDaemonBackgroundWork"
   >;
 
 interface ScheduleWorkspaceCreateInput {
@@ -268,6 +288,14 @@ export interface ScheduleServiceOptions {
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
 }
 
+function createDispatchReadiness() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((ready) => {
+    resolve = ready;
+  });
+  return { promise, resolve };
+}
+
 export class ScheduleService {
   private readonly store: ScheduleStore;
   private readonly logger: Logger;
@@ -287,12 +315,21 @@ export class ScheduleService {
     runId: string,
   ) => Promise<ScheduleExecutionResult>;
   private readonly runningScheduleIds = new Set<string>();
+  private readonly heartbeatStops = new Map<string, () => Promise<void>>();
+  private recovering = false;
+  private recovery: Promise<void> | null = null;
+  private dispatchReady: ReturnType<typeof createDispatchReadiness> | null =
+    createDispatchReadiness();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: ScheduleServiceOptions) {
     this.logger = options.logger.child({ module: "schedule-service" });
-    this.store = new ScheduleStore(join(options.paseoHome, "schedules"), this.logger);
     this.agentManager = options.agentManager;
+    this.store = new ScheduleStore(
+      join(options.paseoHome, "schedules"),
+      this.logger,
+      (schedule, change) => this.syncHeartbeat(schedule, change),
+    );
     this.agentStorage = options.agentStorage;
     this.createAgent = options.createAgent;
     this.createDirectoryWorkspace = options.createDirectoryWorkspace;
@@ -302,10 +339,35 @@ export class ScheduleService {
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
   }
 
+  recover(): Promise<void> {
+    const ready = (this.dispatchReady ??= createDispatchReadiness());
+    return (this.recovery ??= this.recoverSchedules().catch((error) => {
+      if (this.dispatchReady === ready) {
+        this.recovery = null;
+        this.dispatchReady = null;
+        ready.resolve();
+      }
+      throw error;
+    }));
+  }
+
+  private async recoverSchedules(): Promise<void> {
+    this.recovering = true;
+    try {
+      await this.recoverInterruptedRuns();
+      await this.sweepOrphanedSchedules();
+    } finally {
+      this.recovering = false;
+    }
+    for (const schedule of await this.store.list()) {
+      this.syncHeartbeat(schedule, "write");
+    }
+  }
+
   async start(): Promise<void> {
-    await this.recoverInterruptedRuns();
-    await this.sweepOrphanedSchedules();
-    if (this.tickTimer) {
+    const recovery = this.recover();
+    await recovery;
+    if (this.tickTimer || this.recovery !== recovery) {
       return;
     }
     const timer = setInterval(() => {
@@ -315,9 +377,13 @@ export class ScheduleService {
     }, SCHEDULE_TICK_INTERVAL_MS);
     (timer as unknown as { unref?: () => void }).unref?.();
     this.tickTimer = timer;
+    this.dispatchReady?.resolve();
   }
 
   async stop(): Promise<void> {
+    this.recovery = null;
+    this.dispatchReady?.resolve();
+    this.dispatchReady = null;
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
@@ -391,7 +457,7 @@ export class ScheduleService {
           name,
           prompt,
           cadence,
-          target: inputTarget,
+          target: mergeArchiveOnFinish(current.target, inputTarget),
           status: "active",
           pausedAt: null,
           nextRunAt: nextRunAt.toISOString(),
@@ -506,6 +572,49 @@ export class ScheduleService {
     await this.store.delete(id);
   }
 
+  private syncHeartbeat(schedule: StoredSchedule, change: "write" | "delete"): void {
+    if (schedule.target.type !== "agent") {
+      return;
+    }
+    const { agentId } = schedule.target;
+    const { id, name, createdAt } = schedule;
+    if (change === "delete" || schedule.status !== "active") {
+      this.heartbeatStops.delete(id);
+      this.agentManager.removeDaemonBackgroundWork({ agentId, namespace: "heartbeat", id });
+      return;
+    }
+    if (this.recovering) {
+      return;
+    }
+    let stop = this.heartbeatStops.get(id);
+    if (!stop) {
+      const stopHeartbeat = () =>
+        this.store.delete(id, (current) => {
+          // A queued Stop can reach the store after a pause and resume replaced its row.
+          if (
+            current?.status !== "active" ||
+            current.target.type !== "agent" ||
+            current.target.agentId !== agentId ||
+            this.heartbeatStops.get(id) !== stopHeartbeat
+          ) {
+            throw new ScheduleStateConflictError("Background work is no longer available to stop");
+          }
+        });
+      this.heartbeatStops.set(id, stopHeartbeat);
+      stop = stopHeartbeat;
+    }
+    this.agentManager.setDaemonBackgroundWork({
+      agentId,
+      namespace: "heartbeat",
+      id,
+      kind: "heartbeat",
+      countsAsRunning: false,
+      description: name,
+      startedAt: createdAt,
+      stop,
+    });
+  }
+
   async completeForAgent(agentId: string): Promise<number> {
     const now = this.now();
     const schedules = await this.store.list();
@@ -558,6 +667,11 @@ export class ScheduleService {
   }
 
   async runOnce(id: string): Promise<StoredSchedule> {
+    const ready = this.dispatchReady;
+    await ready?.promise;
+    if (!this.tickTimer || this.dispatchReady !== ready) {
+      throw new Error("Schedule service stopped before dispatch");
+    }
     const schedule = await this.inspect(id);
     if (schedule.status === "completed") {
       throw new ScheduleStateConflictError(`Schedule ${id} is already completed`);
@@ -591,7 +705,7 @@ export class ScheduleService {
   }
 
   private async completeScheduleIfDue(scheduleId: string, now: Date): Promise<void> {
-    const updated = await this.store.update(scheduleId, (schedule) => {
+    await this.store.update(scheduleId, (schedule) => {
       if (
         schedule.status !== "active" ||
         !schedule.nextRunAt ||
@@ -601,7 +715,6 @@ export class ScheduleService {
       }
       return completeSchedule(schedule, now);
     });
-    requireSchedule(updated, scheduleId);
   }
 
   private async recoverInterruptedRuns(): Promise<void> {
@@ -647,10 +760,14 @@ export class ScheduleService {
           error: "Daemon restarted before the scheduled run completed",
         };
         updated = { ...updated, runs };
-        if (shouldCompleteSchedule(updated, now)) {
-          updated = completeSchedule(updated, now);
-        }
         dirty = true;
+      }
+
+      if (
+        (updated.status === "active" || runningIndex !== -1) &&
+        shouldCompleteSchedule(updated, now)
+      ) {
+        return completeSchedule(updated, now);
       }
 
       if (
@@ -779,7 +896,7 @@ export class ScheduleService {
     now: Date,
   ): Promise<{ schedule: StoredSchedule; runId: string } | null> {
     let claimed: { schedule: StoredSchedule; runId: string } | null = null;
-    const updatedSchedule = await this.store.update(scheduleId, (schedule) => {
+    await this.store.update(scheduleId, (schedule) => {
       if (
         schedule.status !== "active" ||
         !schedule.nextRunAt ||
@@ -822,7 +939,6 @@ export class ScheduleService {
       claimed = { schedule: updated, runId };
       return updated;
     });
-    requireSchedule(updatedSchedule, scheduleId);
     return claimed;
   }
 
@@ -848,7 +964,8 @@ export class ScheduleService {
     targetGone: boolean;
     manual: boolean;
   }): Promise<void> {
-    const updatedSchedule = await this.store.update(params.scheduleId, (schedule) => {
+    // A Stop can delete the schedule while its already launched turn is still running.
+    await this.store.update(params.scheduleId, (schedule) => {
       const now = this.now();
       const completedRuns = schedule.runs.map((run) =>
         run.id === params.runId
@@ -901,7 +1018,6 @@ export class ScheduleService {
 
       return updated;
     });
-    requireSchedule(updatedSchedule, params.scheduleId);
   }
 
   private async recordRunWorkspace(params: {

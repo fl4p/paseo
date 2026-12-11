@@ -95,7 +95,7 @@ function republishTranscript(
 
 /** A row the daemon has placed on the timeline. */
 function timelineMessage(id: string, text: string, seq: number): StreamItem {
-  return { ...message(id, text), timelineCursor: { epoch: "epoch-1", seq } };
+  return { ...message(id, text), timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq } };
 }
 
 interface FakeHistory {

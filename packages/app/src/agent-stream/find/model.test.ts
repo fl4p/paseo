@@ -193,7 +193,7 @@ describe("stepMatchIndex", () => {
 });
 
 function atSeq(item: StreamItem, seq: number, epoch = "epoch-1"): StreamItem {
-  return { ...item, timelineCursor: { epoch, seq } };
+  return { ...item, timelineCursor: { epoch, seq, anchorSeq: seq } };
 }
 
 function history(matches: HistorySearchResult["matches"], epoch = "epoch-1"): HistorySearchResult {

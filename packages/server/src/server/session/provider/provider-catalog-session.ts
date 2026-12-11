@@ -52,6 +52,7 @@ export interface ProviderCatalogSessionHost {
   supportsProviderSnapshotReferences(): boolean;
   publishSnapshot(project: () => SessionOutboundMessage | null): void;
   listProviderAvailability(): Promise<ProviderAvailability[]>;
+  invalidateProviderAvailability?: (provider?: AgentProvider) => void;
   listDraftControls(
     config: AgentSessionConfig,
   ): Promise<{ controls: AgentOptionControl[]; options: ProviderOptions }>;
@@ -468,6 +469,13 @@ export class ProviderCatalogSession {
   async handleRefreshProvidersSnapshotRequest(
     msg: Extract<SessionInboundMessage, { type: "refresh_providers_snapshot_request" }>,
   ): Promise<void> {
+    if (msg.providers && msg.providers.length > 0) {
+      for (const provider of msg.providers) {
+        this.host.invalidateProviderAvailability?.(provider);
+      }
+    } else {
+      this.host.invalidateProviderAvailability?.();
+    }
     if (msg.cwd) {
       await this.providerSnapshotManager.refreshSnapshotForCwd({
         cwd: expandTilde(msg.cwd),
@@ -513,6 +521,81 @@ export class ProviderCatalogSession {
           requestType: msg.type,
           error: `Failed to get provider diagnostic: ${err.message}`,
           code: "provider_diagnostic_failed",
+        },
+      });
+    }
+  }
+
+  async handleInspectProviderInstallationRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.installation.inspect.request" }>,
+  ): Promise<void> {
+    const response = { provider: msg.provider, requestId: msg.requestId };
+    try {
+      if (msg.refresh) {
+        this.host.invalidateProviderAvailability?.(msg.provider);
+      }
+      const installation = await this.providerSnapshotManager.installations.inspect(msg.provider, {
+        refresh: msg.refresh,
+      });
+      this.host.emit({
+        type: "provider.installation.inspect.response",
+        payload: { ...response, installation, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.installation.inspect.response",
+        payload: {
+          ...response,
+          installation: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleUpdateProviderRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.installation.update.request" }>,
+  ): Promise<void> {
+    const response = { provider: msg.provider, requestId: msg.requestId };
+    try {
+      this.host.invalidateProviderAvailability?.(msg.provider);
+      const update = this.providerSnapshotManager.installations.update(msg.provider);
+      this.host.emit({
+        type: "provider.installation.update.response",
+        payload: { ...response, update, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.installation.update.response",
+        payload: {
+          ...response,
+          update: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleCheckProviderUpdatesRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.installation.check_updates.request" }>,
+  ): Promise<void> {
+    const response = { provider: msg.provider, requestId: msg.requestId };
+    try {
+      const updateCheck = await this.providerSnapshotManager.installations.checkForUpdates(
+        msg.provider,
+        { refresh: msg.refresh },
+      );
+      this.host.emit({
+        type: "provider.installation.check_updates.response",
+        payload: { ...response, updateCheck, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.installation.check_updates.response",
+        payload: {
+          ...response,
+          updateCheck: null,
+          error: error instanceof Error ? error.message : String(error),
         },
       });
     }

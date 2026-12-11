@@ -6,12 +6,9 @@ export interface PiImageContent {
   mimeType: string;
 }
 export interface PiPromptAck {
-  agentInvoked?: boolean;
-}
-
-export interface PiPromptAck {
   requestId?: string;
   agentInvoked?: boolean;
+  handledByExtension?: true;
 }
 
 export interface PiTextContent {
@@ -115,6 +112,7 @@ export interface PiSessionStats {
     total?: number;
   };
   cost?: number;
+  toolCalls?: number;
   contextUsage?: {
     tokens?: number | null;
     contextWindow?: number | null;
@@ -167,9 +165,20 @@ export interface PiRpcResponse {
 }
 
 export type PiAssistantMessageEvent =
-  | { type: "text_delta"; delta?: string }
-  | { type: "thinking_delta"; delta?: string }
-  | { type: "start" | "text_start" | "text_end" | "thinking_start" | "thinking_end" | "done" };
+  | { type: "text_delta"; contentIndex?: number; delta?: string }
+  | { type: "thinking_delta"; contentIndex?: number; delta?: string }
+  | { type: "toolcall_delta"; contentIndex?: number; delta?: string }
+  | {
+      type:
+        | "text_start"
+        | "text_end"
+        | "thinking_start"
+        | "thinking_end"
+        | "toolcall_start"
+        | "toolcall_end";
+      contentIndex?: number;
+    }
+  | { type: "start" | "done" | "error" };
 
 export type PiAgentSessionEvent =
   | { type: "thinking_level_changed"; level: PiThinkingLevel }
@@ -232,6 +241,7 @@ export type PiRuntimeEvent =
   | {
       type: "process_exit";
       error: string;
+      stopTimedOut?: boolean;
     }
   | {
       type: string;

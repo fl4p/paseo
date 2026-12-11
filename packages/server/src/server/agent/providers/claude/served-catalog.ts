@@ -7,6 +7,7 @@ import type { AgentModelDefinition, AgentSelectOption } from "../../agent-sdk-ty
 import {
   buildClaudeEffortThinkingOptions,
   isClaudeCodeVersionSufficient,
+  supportsIndependentClaudeUltracode,
 } from "./model-manifest.js";
 
 /**
@@ -114,7 +115,9 @@ export async function readClaudeServedCatalogModels(
     if (model.supportsFastMode === true) {
       fastModeModelIds.add(model.id);
     }
-    definitions.push(toModelDefinition(model));
+    definitions.push(
+      toModelDefinition(model, supportsIndependentClaudeUltracode(claudeCodeVersion)),
+    );
   }
   servedFastModeModelIds = fastModeModelIds;
   return definitions;
@@ -270,7 +273,10 @@ function parseServedCatalogModel(rawModel: unknown): ServedCatalogModel | undefi
   return model;
 }
 
-function toModelDefinition(model: ServedCatalogModel): AgentModelDefinition {
+function toModelDefinition(
+  model: ServedCatalogModel,
+  independentUltracode: boolean,
+): AgentModelDefinition {
   const definition: AgentModelDefinition = {
     provider: "claude",
     id: model.id,
@@ -279,7 +285,7 @@ function toModelDefinition(model: ServedCatalogModel): AgentModelDefinition {
   };
 
   const thinkingOptions: AgentSelectOption[] | undefined = model.effortOptionIds
-    ? buildClaudeEffortThinkingOptions(model.effortOptionIds)
+    ? buildClaudeEffortThinkingOptions(model.effortOptionIds, independentUltracode)
     : undefined;
   if (thinkingOptions && thinkingOptions.length > 0) {
     definition.thinkingOptions = thinkingOptions;

@@ -23,6 +23,7 @@ export interface NavigateToWorkspaceInput {
   serverId: string;
   workspaceId: string;
   target?: WorkspaceTabTarget;
+  surface?: "sidebar";
   pin?: boolean;
   placement?: WorkspaceTabPlacement;
   asTab?: boolean;
@@ -35,7 +36,8 @@ export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   rememberLastWorkspace: (selection: ActiveWorkspaceSelection) => void;
   navigateToRoute: (route: string) => void;
   revealTab: (workspaceKey: string, tabId: string | null) => void;
-  revealWorkspace: (workspaceKey: string) => void;
+  revealWorkspace: (workspaceKey: string, surface?: "sidebar") => void;
+  clearSettingsSidebarReturn?: () => void;
 }
 
 export interface NavigateToLastWorkspaceDeps extends NavigateToWorkspaceDeps {
@@ -85,6 +87,9 @@ export function navigateToWorkspace(
   input: NavigateToWorkspaceInput,
   deps: NavigateToWorkspaceDeps,
 ): string {
+  if (input.surface !== "sidebar") {
+    deps.clearSettingsSidebarReturn?.();
+  }
   const workspaces = deps.getSessionWorkspaces(input.serverId);
   const resolvedWorkspaceId = resolveWorkspaceMapKeyByIdentity({
     workspaces,
@@ -100,7 +105,10 @@ export function navigateToWorkspace(
   if (input.target) {
     prepareWorkspaceTab({ ...input, target: input.target }, { openTab });
   } else {
-    deps.revealWorkspace(`${input.serverId}:${resolvedWorkspaceId ?? input.workspaceId}`);
+    deps.revealWorkspace(
+      `${input.serverId}:${resolvedWorkspaceId ?? input.workspaceId}`,
+      input.surface,
+    );
   }
 
   const route = buildHostWorkspaceRoute(input.serverId, input.workspaceId);
