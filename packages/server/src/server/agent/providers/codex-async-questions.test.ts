@@ -221,7 +221,8 @@ test("manager publishes and saves the provider state after rewind", async () => 
   });
   try {
     await manager.rewind(agent.id, "rewind-here", "conversation");
-    expect(session.describePersistence().sessionId).toBe("forked-thread");
+    // The rewind happens in place, so the session keeps its own thread id.
+    expect(session.describePersistence().sessionId).toBe("thread-1");
     expect(
       (await manager.fetchTimeline(agent.id, { limit: 0 })).rows.flatMap((row) =>
         row.item.type === "user_message" ? [row.item.text] : [],

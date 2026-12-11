@@ -4046,7 +4046,7 @@ describe("Codex app-server provider", () => {
   });
 
   test.each(["legacy", "paginated"] as const)(
-    "rewinds a %s thread onto a fork that keeps the custom provider and runtime MCP servers",
+    "rewinds a %s thread in place, keeping the custom provider and runtime MCP servers",
     async (historyMode) => {
       const appServer = createFakeCodexAppServer(
         historyMode === "paginated"
@@ -4116,13 +4116,15 @@ describe("Codex app-server provider", () => {
             String(request.method),
           ),
         );
+      // The rewind keeps the session on its own thread so the next turn reuses the prompt-cache
+      // key; the fork is only the recovery copy of the pre-rewind conversation, and the session
+      // never moves onto it. The instruction snapshot therefore needs no re-injection.
       expect(rewindRequests.map((request) => request.method)).toEqual(
-        historyMode === "legacy"
-          ? ["thread/fork", "thread/rollback", "thread/inject_items"]
-          : ["thread/fork", "thread/inject_items"],
+        historyMode === "legacy" ? ["thread/fork", "thread/rollback"] : ["thread/fork"],
       );
-      expect(rewindRequests.at(-1)?.params).toMatchObject({ threadId: "forked-thread" });
-      expect(JSON.stringify(rewindRequests.at(-1)?.params)).toContain("Plugin instructions");
+      expect(rewindRequests.at(-1)?.params).toMatchObject({ threadId: "thread-1" });
+      expect(JSON.stringify(forkRequest?.params)).toContain("Plugin instructions");
+      expect(session.describePersistence()?.sessionId).toBe("thread-1");
       const forkConfigs = appServer
         .requests()
         .filter((request) => request.method === "thread/fork")

@@ -177,7 +177,12 @@ import { withTimeout } from "../../utils/promise-timeout.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
-const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
+const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
+/**
+ * An explicit force-stop still tries the graceful Stop first, but only briefly: it exists to
+ * escalate to terminating the runtime, so it must not sit out the ordinary interrupt timeout.
+ */
+const FORCE_STOP_GRACEFUL_INTERRUPT_TIMEOUT_MS = 2_000;
 /** Longest a force-stop waits for a provider runtime to confirm it is dead. */
 const FORCE_STOP_TERMINATE_TIMEOUT_MS = 15_000;
 /** Longest a force-stop waits for the agent to come back on a fresh runtime. */
@@ -6610,13 +6615,17 @@ export class AgentManager {
   }
 
   /** Stop the running turn. Nothing replaces it, so `onStop` listeners hear about it first. */
-  cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult> {
-    return this.cancelRun(agentId, "stop");
+  cancelAgentRun(
+    agentId: string,
+    options?: { interruptSessionMs?: number },
+  ): Promise<AgentRunCancellationResult> {
+    return this.cancelRun(agentId, "stop", options);
   }
 
   private async cancelRun(
     agentId: string,
     cause: RunCancellationCause,
+    options?: { interruptSessionMs?: number },
   ): Promise<AgentRunCancellationResult> {
     if (cause === "stop") {
       const existingStop = this.activeStopCancellations.get(agentId);
@@ -6660,7 +6669,12 @@ export class AgentManager {
       if (target.pendingTurnClaim === "replacement") {
         target.pendingTurnClaim = null;
       }
-      return this.cancelAgentRunNow({ agentId, cause, stopEntry });
+      return this.cancelAgentRunNow({
+        agentId,
+        cause,
+        stopEntry,
+        interruptSessionMs: options?.interruptSessionMs,
+      });
     });
     if (stopEntry) {
       stopEntry.resultPromise = cancellation;
@@ -6696,10 +6710,12 @@ export class AgentManager {
     agentId,
     cause,
     stopEntry,
+    interruptSessionMs,
   }: {
     agentId: string;
     cause: RunCancellationCause;
     stopEntry?: ActiveStopCancellation;
+    interruptSessionMs?: number;
   }): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
     const run =
@@ -6731,6 +6747,7 @@ export class AgentManager {
       session: agent.session,
       agentId,
       stopEntry,
+      interruptSessionMs,
     });
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
@@ -6796,7 +6813,9 @@ export class AgentManager {
     ) {
       return { status: "not_running" };
     }
-    const graceful = await this.cancelAgentRun(agentId);
+    const graceful = await this.cancelAgentRun(agentId, {
+      interruptSessionMs: FORCE_STOP_GRACEFUL_INTERRUPT_TIMEOUT_MS,
+    });
     if (graceful.status !== "refused") {
       return graceful;
     }
@@ -7048,10 +7067,12 @@ export class AgentManager {
     session,
     agentId,
     stopEntry,
+    interruptSessionMs,
   }: {
     session: AgentSession;
     agentId: string;
     stopEntry?: ActiveStopCancellation;
+    interruptSessionMs?: number;
   }): Promise<boolean> {
     const startForce = () => {
       if (!stopEntry || typeof session.forceInterrupt !== "function") return null;
@@ -7082,7 +7103,7 @@ export class AgentManager {
         operation: stopEntry
           ? Promise.race([interruptPromise, stopEntry.forceStarted])
           : interruptPromise,
-        timeoutMs: this.rescueTimeouts.interruptSessionMs,
+        timeoutMs: interruptSessionMs ?? this.rescueTimeouts.interruptSessionMs,
         onLateError: (error) => {
           this.logger.warn(
             { err: error, agentId },
@@ -7103,7 +7124,7 @@ export class AgentManager {
 
       if (result === "timed_out") {
         this.logger.warn(
-          { agentId, timeoutMs: this.rescueTimeouts.interruptSessionMs },
+          { agentId, timeoutMs: interruptSessionMs ?? this.rescueTimeouts.interruptSessionMs },
           "Timed out interrupting session during cancel",
         );
         return false;
