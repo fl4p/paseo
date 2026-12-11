@@ -649,7 +649,7 @@ describe("a child that ends its turn with work pending", () => {
     const state = await scenario();
     await following(state);
     // A task such as a dev server can run for as long as the child lives.
-    expect(state.delivery.prompts[0]).toContain("Agent child (Child) finished.");
+    expect(state.delivery.prompts[0]).toContain("Agent child (Child) ended its turn.");
     expect(state.delivery.prompts[0]).toContain("Waiting for the build");
     expect(state.delivery.prompts[0]).toContain("It still has background work that will wake it.");
     expect(state.delivery.prompts[0]).toContain(STILL_WORKING);
@@ -663,7 +663,7 @@ describe("a child that ends its turn with work pending", () => {
     state.observation.work.set("child", []);
     state.observation.waits[1]!.result.resolve(outcome("idle", "child", "FINAL: done"));
     await until(() => state.delivery.prompts.length === 2);
-    expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Agent child (Child) ended its turn.");
     expect(state.delivery.prompts[1]).toContain("FINAL: done");
     expect(state.delivery.prompts[1]).not.toContain(STILL_WORKING);
     expect(parseAgentMessage(state.delivery.enqueued[1]!)).toMatchObject({
@@ -702,7 +702,7 @@ describe("a child that ends its turn with work pending", () => {
       workChanged: true,
     });
     await until(() => state.delivery.prompts.length === 2);
-    expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Agent child (Child) ended its turn.");
     expect(state.delivery.prompts[1]).not.toContain(STILL_WORKING);
     state.delivery.acknowledgments[1]!.resolve("steered");
     await expect.poll(async () => (await state.store.list()).length).toBe(0);
@@ -728,7 +728,7 @@ describe("a child that ends its turn with work pending", () => {
     expect(state.delivery.prompts).toEqual([]);
     state.observation.waits[1]!.result.resolve(outcome("idle"));
     await until(() => state.delivery.prompts.length === 1);
-    expect(state.delivery.prompts[0]).toContain("finished.");
+    expect(state.delivery.prompts[0]).toContain("ended its turn.");
   });
 
   test("restart while following keeps following and still reports the final finish", async () => {
@@ -743,7 +743,7 @@ describe("a child that ends its turn with work pending", () => {
       workChanged: true,
     });
     await until(() => restarted.delivery.prompts.length === 1);
-    expect(restarted.delivery.prompts[0]).toContain("finished.");
+    expect(restarted.delivery.prompts[0]).toContain("ended its turn.");
     expect(restarted.delivery.prompts[0]).toContain("FINAL");
     expect(restarted.delivery.prompts[0]).not.toContain(STILL_WORKING);
   });
@@ -767,7 +767,7 @@ describe("a child that ends its turn with work pending", () => {
     state.observation.work.set("child", []);
     state.observation.waits[2]!.result.resolve(outcome("idle", "child", "Plan approved and done"));
     await until(() => state.delivery.prompts.length === 3);
-    expect(state.delivery.prompts[2]).toContain("finished.");
+    expect(state.delivery.prompts[2]).toContain("ended its turn.");
     expect(state.delivery.prompts[2]).toContain("Plan approved and done");
   });
 
@@ -779,20 +779,20 @@ describe("a child that ends its turn with work pending", () => {
 
     wait(state, "helper").result.resolve(outcome("idle", "helper", "Waiting for my helper"));
     await until(() => state.delivery.prompts.length === 1);
-    expect(state.delivery.prompts[0]).toContain("Agent helper (Child) finished.");
+    expect(state.delivery.prompts[0]).toContain("Agent helper (Child) ended its turn.");
     expect(state.delivery.prompts[0]).toContain("It still has agents it is waiting on.");
     state.delivery.acknowledgments[0]!.resolve("steered");
 
     wait(state, "sub").result.resolve(outcome("idle", "sub", "Sub result"));
     await until(() => state.delivery.prompts.length === 2);
-    expect(state.delivery.prompts[1]).toContain("Agent sub (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Agent sub (Child) ended its turn.");
     state.delivery.acknowledgments[1]!.resolve("steered");
     await until(() => !state.service.hasPendingForCaller("helper"));
 
     await until(() => state.observation.waitsFor("helper").length === 2);
     wait(state, "helper", 1).result.resolve(outcome("idle", "helper", "Helper final"));
     await until(() => state.delivery.prompts.length === 3);
-    expect(state.delivery.prompts[2]).toContain("Agent helper (Child) finished.");
+    expect(state.delivery.prompts[2]).toContain("Agent helper (Child) ended its turn.");
     expect(state.delivery.prompts[2]).toContain("Helper final");
     expect(state.delivery.prompts[2]).not.toContain(STILL_WORKING);
   });
@@ -815,7 +815,7 @@ describe("a child that ends its turn with work pending", () => {
     // The sub was detached from the helper, so its result is not reported to the helper.
     wait(state, "sub").result.resolve(outcome("idle", "sub", "Sub result"));
     await until(() => state.delivery.prompts.length === 2);
-    expect(state.delivery.prompts[1]).toContain("Agent helper (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Agent helper (Child) ended its turn.");
     expect(state.delivery.prompts[1]).toContain("Waiting for my helper");
     expect(state.delivery.prompts[1]).not.toContain(STILL_WORKING);
     expect(state.delivery.prompts.join("\n")).not.toContain("Sub result");
@@ -832,7 +832,7 @@ describe("a child that ends its turn with work pending", () => {
     state.observation.work.set("parent", ["turn"]);
     wait(state, "helper").result.resolve(outcome("idle", "helper", "Asked my parent"));
     await until(() => state.delivery.prompts.length === 1);
-    expect(state.delivery.prompts[0]).toContain("Agent helper (Child) finished.");
+    expect(state.delivery.prompts[0]).toContain("Agent helper (Child) ended its turn.");
     expect(state.delivery.prompts[0]).toContain(STILL_WORKING);
     state.delivery.acknowledgments[0]!.resolve("steered");
 
@@ -840,7 +840,7 @@ describe("a child that ends its turn with work pending", () => {
     state.observation.work.set("parent", []);
     wait(state, "parent").result.resolve(outcome("idle", "parent", "The answer"));
     await until(() => state.delivery.prompts.length === 2);
-    expect(state.delivery.prompts[1]).toContain("Agent parent (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Agent parent (Child) ended its turn.");
     expect(state.delivery.prompts[1]).toContain("The answer");
     expect(state.delivery.prompts[1]).not.toContain(STILL_WORKING);
     state.delivery.acknowledgments[1]!.resolve("steered");
@@ -849,7 +849,7 @@ describe("a child that ends its turn with work pending", () => {
     await until(() => state.observation.waitsFor("helper").length === 2);
     wait(state, "helper", 1).result.resolve(outcome("idle", "helper", "Helper final"));
     await until(() => state.delivery.prompts.length === 3);
-    expect(state.delivery.prompts[2]).toContain("Agent helper (Child) finished.");
+    expect(state.delivery.prompts[2]).toContain("Agent helper (Child) ended its turn.");
     expect(state.delivery.prompts[2]).toContain("Helper final");
     expect(state.delivery.prompts[2]).not.toContain(STILL_WORKING);
   });
@@ -858,7 +858,7 @@ describe("a child that ends its turn with work pending", () => {
     const state = await scenario(undefined, 0, 1, 50);
     await following(state);
     await until(() => state.delivery.prompts.length === 2);
-    expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Agent child (Child) ended its turn.");
     expect(state.delivery.prompts[1]).toContain("Waiting for the build");
     expect(state.delivery.prompts[1]).toContain("Paseo stopped following it");
     expect(state.delivery.prompts[1]).not.toContain(STILL_WORKING);
@@ -1006,7 +1006,7 @@ describe("suppressing redundant finished notices after an explicit child report"
     // Turn 2 finishes without sending another explicit message: parent must be notified.
     state.observation.waits[1]!.result.resolve(outcome("idle", "child", "Turn 2 final answer"));
     await until(() => state.delivery.prompts.length === 2);
-    expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Agent child (Child) ended its turn.");
     expect(state.delivery.prompts[1]).toContain("Turn 2 final answer");
   });
 
@@ -1032,7 +1032,7 @@ describe("suppressing redundant finished notices after an explicit child report"
     state.observation.waits[1]!.result.resolve(outcome("idle", "child", "Build passed"));
 
     await until(() => state.delivery.prompts.length === 2);
-    expect(state.delivery.prompts[1]).toContain("Agent child (Child) finished.");
+    expect(state.delivery.prompts[1]).toContain("Agent child (Child) ended its turn.");
     expect(state.delivery.prompts[1]).toContain("Build passed");
   });
 

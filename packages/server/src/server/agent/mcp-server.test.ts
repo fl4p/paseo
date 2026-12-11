@@ -5832,7 +5832,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.finishTurn("WAITING for the build");
       // The task can run for as long as the child lives, so the parent hears this turn now.
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
-      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (Builder) finished.`);
+      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (Builder) ended its turn.`);
       expect(parentPrompts()[0]).toContain("WAITING for the build");
       expect(parentPrompts()[0]).toContain("It still has background work that will wake it.");
 
@@ -5844,7 +5844,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.finishTurn("FINAL: done");
 
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
-      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) finished.`);
+      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) ended its turn.`);
       expect(parentPrompts()[1]).toContain("FINAL: done");
       expect(parentPrompts()[1]).not.toContain("It still has");
       expect(parseAgentMessage(parentPrompts()[1]!)).toMatchObject({
@@ -5871,13 +5871,13 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.publishBackgroundWork([{ id: "server", description: "dev server" }]);
       child.session.finishTurn("Started the dev server");
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
-      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (Builder) finished.`);
+      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (Builder) ended its turn.`);
       expect(parentPrompts()[0]).toContain("Started the dev server");
 
       child.session.pendingWakeup = false;
       child.session.publishBackgroundWork([]);
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
-      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) finished.`);
+      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) ended its turn.`);
       expect(parentPrompts()[1]).toContain("Started the dev server");
       expect(parentPrompts()[1]).not.toContain("It still has");
 
@@ -5908,7 +5908,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       });
       child.session.finishTurn("Done; a heartbeat checks CI");
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
-      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (Watcher) finished.`);
+      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (Watcher) ended its turn.`);
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
@@ -5931,7 +5931,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       expect(agentManager.getAgentWaitingOn(child.id)).toBe(1);
       child.session.finishTurn("Done; watching the PR");
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
-      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (PR Watcher) finished.`);
+      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (PR Watcher) ended its turn.`);
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
@@ -5957,18 +5957,18 @@ describe("finish notifications for a child that ends its turn with work pending"
       const sub = await createChild(helperServer, "Sub helper");
       helper.session.finishTurn("Waiting for my helper");
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
-      expect(parentPrompts()[0]).toContain(`Agent ${helper.id} (Helper) finished.`);
+      expect(parentPrompts()[0]).toContain(`Agent ${helper.id} (Helper) ended its turn.`);
       expect(parentPrompts()[0]).toContain("It still has agents it is waiting on.");
 
       sub.session.finishTurn("SUB RESULT");
       // The sub helper's finish starts the helper's next turn.
       await vi.waitFor(() => expect(helper.session.prompts).toHaveLength(2));
-      expect(helper.session.prompts[1]).toContain(`Agent ${sub.id} (Sub helper) finished.`);
+      expect(helper.session.prompts[1]).toContain(`Agent ${sub.id} (Sub helper) ended its turn.`);
       await vi.waitFor(() => expect(agentManager.getAgent(helper.id)?.lifecycle).toBe("running"));
       helper.session.finishTurn("HELPER FINAL");
 
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
-      expect(parentPrompts()[1]).toContain(`Agent ${helper.id} (Helper) finished.`);
+      expect(parentPrompts()[1]).toContain(`Agent ${helper.id} (Helper) ended its turn.`);
       expect(parentPrompts()[1]).toContain("HELPER FINAL");
       expect(parentPrompts()[1]).not.toContain("It still has");
     } finally {
@@ -6000,7 +6000,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       });
       child.session.finishTurn("Plan executed");
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(3));
-      expect(parentPrompts()[2]).toContain(`Agent ${child.id} (Planner) finished.`);
+      expect(parentPrompts()[2]).toContain(`Agent ${child.id} (Planner) ended its turn.`);
       expect(parentPrompts()[2]).toContain("Plan executed");
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
@@ -6083,7 +6083,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.finishTurn("Phase 2 complete.");
 
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
-      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Worker) finished.`);
+      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Worker) ended its turn.`);
       expect(parentPrompts()[1]).toContain("Phase 2 complete.");
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
@@ -6165,7 +6165,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.finishTurn("Build succeeded.");
 
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
-      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) finished.`);
+      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) ended its turn.`);
       expect(parentPrompts()[1]).toContain("Build succeeded.");
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);

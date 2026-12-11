@@ -151,7 +151,7 @@ describe("Codex Rewind", () => {
       unsubscribeBackupThread,
       { method: "thread/rollback", params: { threadId: "source-thread", numTurns: 2 } },
     ]);
-    expect(result).toEqual({ backupThreadId: "backup-thread" });
+    expect(result).toEqual({ backupThreadId: "backup-thread", cut: { kind: "at_target" } });
   });
 
   test("rolls back past a native user message id hydrated from app-server history", async () => {
@@ -212,7 +212,7 @@ describe("Codex Rewind", () => {
         params: { threadId: "source-thread", beforeTurnId: "turn-first" },
       },
     ]);
-    expect(result).toEqual({ backupThreadId: "backup-thread" });
+    expect(result).toEqual({ backupThreadId: "backup-thread", cut: { kind: "at_target" } });
   });
 
   test("does not fork a paginated thread when the target turn id is unavailable", async () => {
@@ -299,6 +299,6 @@ describe("Codex Rewind", () => {
       },
     ]);
     expect(reboundThreadId).toBe("backup-thread");
-    expect(result).toEqual({ backupThreadId: "source-thread" });
+    expect(result).toEqual({ backupThreadId: "source-thread", cut: { kind: "at_target" } });
   });
 });
