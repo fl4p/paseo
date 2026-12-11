@@ -483,7 +483,9 @@ describe("PiCliRuntime", () => {
     });
     const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
 
-    await expect(session.prompt("check the build")).resolves.toMatchObject({
+    await expect(
+      session.prompt("check the build", undefined, { streamingBehavior: "followUp" }),
+    ).resolves.toMatchObject({
       requestId: expect.any(String),
     });
   });

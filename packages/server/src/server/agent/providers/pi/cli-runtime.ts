@@ -143,7 +143,7 @@ class PiCliRuntimeSession implements PiRuntimeSession {
         // Pi can be busy with a run it started itself (an extension message, a background
         // result) before it reports agent_start. It rejects a bare prompt then; followUp queues
         // the prompt into that run. Pi ignores the option when it is idle.
-        streamingBehavior: options?.streamingBehavior ?? "followUp",
+        ...(options?.streamingBehavior ? { streamingBehavior: options.streamingBehavior } : {}),
       },
       JSONL_RPC_NO_TIMEOUT,
     );
