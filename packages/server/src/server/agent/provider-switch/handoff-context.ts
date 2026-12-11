@@ -6,14 +6,12 @@ import type {
   ProviderSwitchContextSummary,
 } from "../agent-sdk-types.js";
 import type { ProjectedTimelineRow } from "../timeline-projection.js";
-import {
-  curateProjectedActivityEntries,
-  MAX_FORK_CONTEXT_CHARS,
-  type ActivityEntry,
-} from "../activity-curator.js";
+import { curateProjectedActivityEntries, type ActivityEntry } from "../activity-curator.js";
 
 export const HANDOFF_TAIL_LIMIT = 80;
-export const MAX_HANDOFF_CONTEXT_CHARS = MAX_FORK_CONTEXT_CHARS;
+// A provider switch carries a larger budget than the fork attachment, which the fork bounds far more
+// tightly so a forked agent does not start out already compacting.
+export const MAX_HANDOFF_CONTEXT_CHARS = 100_000;
 const MAX_HANDOFF_METADATA_CHARS = 1_000;
 const HANDOFF_OMITTED_MARKER = "[Earlier chat history omitted]\n";
 const HANDOFF_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [

@@ -1590,6 +1590,9 @@ describe("ProviderSnapshotManager public surface", () => {
   });
 
   test("agent creation retries a failed workspace catalogue after the provider recovers", async () => {
+    // A published error is re-probed only once the retry delay has passed, so this test advances
+    // the clock rather than waiting on the manager to re-probe on every read.
+    vi.useFakeTimers({ toFake: ["Date"] });
     let extensionConflict = true;
     let probes = 0;
     const manager = new ProviderSnapshotManager({
@@ -1630,12 +1633,14 @@ describe("ProviderSnapshotManager public surface", () => {
       await manager.warmUpSnapshotForCwd({ cwd: input.cwd, providers: [input.provider] });
       expect(probes).toBe(1);
 
+      vi.setSystemTime(Date.now() + 5_000);
       const recovered = await manager.resolveCreateConfig(input);
       expect(probes).toBe(2);
       await expect(manager.resolveCreateConfig(input)).resolves.toEqual(recovered);
       expect(probes).toBe(2);
     } finally {
       manager.destroy();
+      vi.useRealTimers();
     }
   });
 

@@ -1417,12 +1417,15 @@ export class ProviderSnapshotManager {
     }
     this.publishTargets([snapshotCwd]);
     if (refresh !== "manual" && catalog.load) return catalog.load;
-    const retryError = options.retryError && catalog.result?.entry.status === "error";
     // A published error is retried once the retry delay passes, so one transient probe failure
-    // cannot pin the provider to "error" until the next background refresh.
+    // cannot pin the provider to "error" until the next background refresh. The delay also bounds
+    // the eager retry a workspace read asks for, so a provider that keeps failing is re-probed at
+    // most once per delay instead of on every read.
     const failedRefreshExpired =
       catalog.failedAt !== undefined &&
       Date.now() - catalog.failedAt >= FAILED_REFRESH_RETRY_AFTER_MS;
+    const retryError =
+      options.retryError && catalog.result?.entry.status === "error" && failedRefreshExpired;
     if (!refresh && catalog.result && !catalog.stale && !retryError && !failedRefreshExpired)
       return;
     const effectiveRefresh = strongerRefresh(refresh, catalog.stale);
