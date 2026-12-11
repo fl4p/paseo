@@ -4772,11 +4772,19 @@ class ClaudeAgentSession implements AgentSession {
     }
     // Control requests also launch Claude. Read the query for its whole lifetime
     // so turns initiated by Claude reach subscribers before Paseo sends a prompt.
-    void this.runQueryPump(query).catch((error) => {
+    const pump = this.runQueryPump(query).catch((error) => {
       this.logger.trace(
         { agentId: this.agentId, provider: "claude", sessionId: this.claudeSessionId, err: error },
         "provider.claude.query_pump.exit_unexpected",
       );
+    });
+    // `retireQuery` drains the outgoing pump, so a caller that has to know whether the old
+    // stream finished settling (an account switch) can await it.
+    this.queryPumpPromise = pump;
+    void pump.finally(() => {
+      if (this.queryPumpPromise === pump) {
+        this.queryPumpPromise = null;
+      }
     });
 
     const fastMode = this.resolveFastModeSetting();

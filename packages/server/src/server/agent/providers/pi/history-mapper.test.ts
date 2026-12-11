@@ -339,7 +339,9 @@ describe("Pi history prefix tokens", () => {
       } as unknown as PiAgentMessage,
     ]);
 
-    const userMessages = events.filter((e) => e.item.type === "user_message");
+    const userMessages = events.filter(
+      (e) => e.type === "timeline" && e.item.type === "user_message",
+    );
     expect(userMessages).toHaveLength(2);
     expect(userMessages[0].item).toMatchObject({
       type: "user_message",
@@ -373,7 +375,9 @@ describe("Pi history prefix tokens", () => {
       } as unknown as PiAgentMessage,
     ]);
 
-    const userMessages = events.filter((e) => e.item.type === "user_message");
+    const userMessages = events.filter(
+      (e) => e.type === "timeline" && e.item.type === "user_message",
+    );
     expect(userMessages).toHaveLength(1);
     expect(userMessages[0].item).toMatchObject({
       type: "user_message",
