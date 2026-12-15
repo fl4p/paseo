@@ -183,6 +183,12 @@ const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
  * escalate to terminating the runtime, so it must not sit out the ordinary interrupt timeout.
  */
 const FORCE_STOP_GRACEFUL_INTERRUPT_TIMEOUT_MS = 2_000;
+/**
+ * Stop while an out-of-band compaction runs with no turn. pi's abort RPC does not reach a manual
+ * compaction, so this Stop has to refuse quickly for the escalation to terminate the runtime; it
+ * must not sit out the ordinary 30s interrupt timeout.
+ */
+const OUT_OF_BAND_COMPACTION_STOP_TIMEOUT_MS = 2_000;
 /** Longest a force-stop waits for a provider runtime to confirm it is dead. */
 const FORCE_STOP_TERMINATE_TIMEOUT_MS = 15_000;
 /** Longest a force-stop waits for the agent to come back on a fresh runtime. */
@@ -6778,12 +6784,18 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     compactions: ReadonlySet<Promise<void>>,
   ): Promise<AgentRunCancellationResult> {
-    const acknowledged = await this.interruptSession({ session: agent.session, agentId: agent.id });
+    const rescueMs = Math.min(
+      OUT_OF_BAND_COMPACTION_STOP_TIMEOUT_MS,
+      this.rescueTimeouts.interruptSessionMs,
+    );
+    const acknowledged = await this.interruptSession({
+      session: agent.session,
+      agentId: agent.id,
+      interruptSessionMs: rescueMs,
+    });
     const settlement = await this.waitWithTimeout({
       operation: Promise.all(compactions).then(() => undefined),
-      timeoutMs: acknowledged
-        ? INTERRUPT_SESSION_TIMEOUT_MS
-        : this.rescueTimeouts.interruptSessionMs,
+      timeoutMs: acknowledged ? OUT_OF_BAND_COMPACTION_STOP_TIMEOUT_MS : rescueMs,
     });
     if (settlement !== "completed") {
       return { status: "refused" };
