@@ -1846,3 +1846,424 @@ it.each([
     await connection.close();
   }
 });
+
+it("streams live agy retry backoff attempts, settles to recovered on real output, and does not replay prior turns", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { appendFileSync, existsSync, mkdirSync } = require("node:fs");
+    const path = require("node:path");
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const logDir = path.join(process.env.ANTIGRAVITY_APP_DATA_DIR, "log");
+    mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, "acp-server-20261217_174300-" + process.pid + ".log");
+    appendFileSync(logFile, "I1217 17:43:00.000000 1 server.go:1] startup\\n");
+    const waitForFile = (file, cb) => {
+      const timer = setInterval(() => {
+        if (existsSync(file)) {
+          clearInterval(timer);
+          cb();
+        }
+      }, 10);
+    };
+    let turn = 0;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: { protocolVersion: 1 } });
+      else if (method === "session/new") {
+        const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] };
+        send({ id, result: { sessionId: "agy-retry", modes } });
+        send({ method: "session/update", params: { sessionId: "agy-retry", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      } else if (method === "session/set_mode") {
+        send({ id, result: {} });
+      } else if (method === "session/prompt") {
+        turn += 1;
+        if (turn === 1) {
+          appendFileSync(
+            logFile,
+            "I1217 17:43:13.000000 100 machine_generate.go:598] Run: attempt 1 failed (RESOURCE_EXHAUSTED (code 429): Resource exhausted. Please try again later.), retrying in 4s\\n",
+          );
+          waitForFile(path.join(process.env.ANTIGRAVITY_APP_DATA_DIR, "write-attempt-2"), () => {
+            appendFileSync(
+              logFile,
+              "I1217 17:43:18.000000 100 machine_generate.go:598] Run: attempt 2 failed (RESOURCE_EXHAUSTED (code 429): Resource exhausted. Please try again later.), retrying in 12.958s\\n",
+            );
+            waitForFile(path.join(process.env.ANTIGRAVITY_APP_DATA_DIR, "finish-turn-1"), () => {
+              send({ method: "session/update", params: { sessionId: "agy-retry", update: {
+                sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Recovered answer" } } } });
+              send({ id, result: { stopReason: "end_turn" } });
+            });
+          });
+        } else {
+          // Hold turn 2 open across several poll intervals so a replay bug would be caught.
+          setTimeout(() => {
+            send({ method: "session/update", params: { sessionId: "agy-retry", update: {
+              sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "Clean turn" } } } });
+            send({ id, result: { stopReason: "end_turn" } });
+          }, 60);
+        }
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider({ pollIntervalMs: 10 }).connect({
+    launch: { ...launch, env: { ...launch.env, ANTIGRAVITY_APP_DATA_DIR: directory } },
+    versions: [1],
+    capabilities: ["prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "turn-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.item.type === "tool_call" &&
+            event.item.name === "antigravity_retry" &&
+            event.item.detail.type === "plain_text" &&
+            event.item.detail.label === "Attempt 1 · retrying in 4s (429 RESOURCE_EXHAUSTED)",
+        ),
+      )
+      .toBeDefined();
+    await writeFile(path.join(directory, "write-attempt-2"), "ok");
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.item.type === "tool_call" &&
+            event.item.name === "antigravity_retry" &&
+            event.item.detail.type === "plain_text" &&
+            event.item.detail.label === "Attempt 2 · retrying in 13s (429 RESOURCE_EXHAUSTED)",
+        ),
+      )
+      .toBeDefined();
+    await writeFile(path.join(directory, "finish-turn-1"), "ok");
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-1" &&
+            event.state === "completed",
+        ),
+      )
+      .toBeDefined();
+
+    const retryItems = events.flatMap((event) =>
+      event.type === "timeline.item" &&
+      event.item.type === "tool_call" &&
+      event.item.name === "antigravity_retry"
+        ? [event.item]
+        : [],
+    );
+    expect(retryItems.length).toBeGreaterThanOrEqual(3);
+    const callIds = new Set(retryItems.map((item) => item.callId));
+    expect(callIds.size).toBe(1);
+    expect(retryItems[0]).toMatchObject({
+      status: "running",
+      detail: {
+        type: "plain_text",
+        label: "Attempt 1 · retrying in 4s (429 RESOURCE_EXHAUSTED)",
+        icon: "sparkles",
+      },
+    });
+    expect(
+      retryItems.some(
+        (item) =>
+          item.status === "running" &&
+          item.detail.type === "plain_text" &&
+          item.detail.label === "Attempt 2 · retrying in 13s (429 RESOURCE_EXHAUSTED)",
+      ),
+    ).toBe(true);
+    expect(retryItems.at(-1)).toMatchObject({
+      status: "completed",
+      error: null,
+      detail: {
+        type: "plain_text",
+        label: "Recovered after 2 retries",
+      },
+    });
+
+    const settledIndex = events.findIndex(
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.name === "antigravity_retry" &&
+        event.item.status === "completed",
+    );
+    const replyIndex = events.findIndex(
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "assistant_message" &&
+        event.item.text === "Recovered answer",
+    );
+    expect(settledIndex).toBeGreaterThan(-1);
+    expect(replyIndex).toBeGreaterThan(settledIndex);
+
+    const countBeforeTurn2 = retryItems.length;
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "turn-2",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Second" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-2" &&
+            event.state === "completed",
+        ),
+      )
+      .toBeDefined();
+    const retryItemsAfterTurn2 = events.filter(
+      (event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.name === "antigravity_retry",
+    );
+    expect(retryItemsAfterTurn2).toHaveLength(countBeforeTurn2);
+  } finally {
+    await connection.close();
+  }
+});
+
+it("marks agy retry backoff failed instead of recovered when agy exhausts retries with a warning message", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { appendFileSync, existsSync, mkdirSync } = require("node:fs");
+    const path = require("node:path");
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const logDir = path.join(process.env.ANTIGRAVITY_APP_DATA_DIR, "log");
+    mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, "acp-server-20261217_174500-" + process.pid + ".log");
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: { protocolVersion: 1 } });
+      else if (method === "session/new") {
+        const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] };
+        send({ id, result: { sessionId: "agy-exhaust", modes } });
+        send({ method: "session/update", params: { sessionId: "agy-exhaust", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      } else if (method === "session/set_mode") {
+        send({ id, result: {} });
+      } else if (method === "session/prompt") {
+        appendFileSync(
+          logFile,
+          "I1217 17:45:23.000000 100 machine_generate.go:598] Run: attempt 8 failed (RESOURCE_EXHAUSTED (code 429): Resource exhausted. Please try again later.), retrying in 25.1s\\n",
+        );
+        const timer = setInterval(() => {
+          if (!existsSync(path.join(process.env.ANTIGRAVITY_APP_DATA_DIR, "emit-warning"))) return;
+          clearInterval(timer);
+          send({ method: "session/update", params: { sessionId: "agy-exhaust", update: {
+            sessionUpdate: "agent_message_chunk", messageId: "w1", content: { type: "text", text: "\\n⚠ Resource exhausted." } } } });
+          send({ method: "session/update", params: { sessionId: "agy-exhaust", update: {
+            sessionUpdate: "agent_message_chunk", messageId: "w1", content: { type: "text", text: " Please try again later.\\n" } } } });
+          send({ id, result: { stopReason: "end_turn" } });
+        }, 10);
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider({ pollIntervalMs: 10 }).connect({
+    launch: { ...launch, env: { ...launch.env, ANTIGRAVITY_APP_DATA_DIR: directory } },
+    versions: [1],
+    capabilities: ["prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "turn-exhaust",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Go" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.item.type === "tool_call" &&
+            event.item.name === "antigravity_retry" &&
+            event.item.status === "running",
+        ),
+      )
+      .toBeDefined();
+    await writeFile(path.join(directory, "emit-warning"), "ok");
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-exhaust" &&
+            event.state === "completed",
+        ),
+      )
+      .toBeDefined();
+
+    const retryItems = events.flatMap((event) =>
+      event.type === "timeline.item" &&
+      event.item.type === "tool_call" &&
+      event.item.name === "antigravity_retry"
+        ? [event.item]
+        : [],
+    );
+    expect(retryItems.some((item) => item.status === "completed")).toBe(false);
+    expect(retryItems.at(-1)).toMatchObject({
+      status: "failed",
+      error: "RESOURCE_EXHAUSTED (code 429): Resource exhausted. Please try again later.",
+      detail: {
+        type: "plain_text",
+        label: "Failed after 8 retries (429 RESOURCE_EXHAUSTED)",
+      },
+    });
+  } finally {
+    await connection.close();
+  }
+});
+
+it("marks agy retry backoff canceled when the user interrupts during backoff", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { appendFileSync, mkdirSync } = require("node:fs");
+    const path = require("node:path");
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const logDir = path.join(process.env.ANTIGRAVITY_APP_DATA_DIR, "log");
+    mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, "acp-server-20261217_174800-" + process.pid + ".log");
+    let pendingPromptId = null;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: { protocolVersion: 1 } });
+      else if (method === "session/new") {
+        const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] };
+        send({ id, result: { sessionId: "agy-cancel", modes } });
+        send({ method: "session/update", params: { sessionId: "agy-cancel", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      } else if (method === "session/set_mode") {
+        send({ id, result: {} });
+      } else if (method === "session/prompt") {
+        pendingPromptId = id;
+        appendFileSync(
+          logFile,
+          "I1217 17:48:01.000000 100 machine_generate.go:598] Run: attempt 3 failed (UNAVAILABLE (code 503): Service unavailable.), retrying in 20s\\n",
+        );
+      } else if (method === "session/cancel") {
+        if (pendingPromptId !== null) {
+          send({ id: pendingPromptId, result: { stopReason: "cancelled" } });
+          pendingPromptId = null;
+        }
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider({ pollIntervalMs: 10 }).connect({
+    launch: { ...launch, env: { ...launch.env, ANTIGRAVITY_APP_DATA_DIR: directory } },
+    versions: [1],
+    capabilities: ["prompt.message", "request.cancel"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "turn-cancel",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Wait" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.item.type === "tool_call" &&
+            event.item.name === "antigravity_retry" &&
+            event.item.status === "running",
+        ),
+      )
+      .toBeDefined();
+
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "cancel-1",
+      sessionId: "test",
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-cancel" &&
+            event.state === "canceled",
+        ),
+      )
+      .toBeDefined();
+
+    const retryItems = events.flatMap((event) =>
+      event.type === "timeline.item" &&
+      event.item.type === "tool_call" &&
+      event.item.name === "antigravity_retry"
+        ? [event.item]
+        : [],
+    );
+    expect(retryItems.at(-1)).toMatchObject({
+      status: "canceled",
+      error: null,
+      detail: {
+        type: "plain_text",
+        label: "Canceled during attempt 3",
+      },
+    });
+  } finally {
+    await connection.close();
+  }
+});

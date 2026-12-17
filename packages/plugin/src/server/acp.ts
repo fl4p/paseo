@@ -104,6 +104,32 @@ export interface AcpContext {
   sessionId: string;
 }
 
+export type AcpTurnActivity =
+  | { kind: "assistant_message"; text: string; delta: string }
+  | { kind: "reasoning"; text: string; delta: string }
+  | { kind: "tool_call" };
+
+export interface AcpSessionAttachContext extends AcpContext {
+  /** Native ACP session id returned by `session/new` or `session/load`. */
+  nativeSessionId: string;
+  /**
+   * OS process id of the spawned ACP child when backed by a command. Under `launchWrap` wrappers
+   * that fork rather than `exec`, or Windows `.cmd` shims, this is the wrapper/shell PID.
+   */
+  pid?: number;
+  /** Effective environment passed to the spawned ACP child. */
+  env: Readonly<Record<string, string | undefined>>;
+  /** Emits a vendor timeline, notice, command, or config update into the session. */
+  emit(update: AcpVendorUpdate): void;
+}
+
+export interface AcpSessionObserver {
+  onTurnStart?(turnId: string): void;
+  onTurnActivity?(activity: AcpTurnActivity): void;
+  onTurnEnd?(state: "completed" | "failed" | "canceled", error?: ProviderError): void;
+  close?(): void;
+}
+
 export interface AcpTurnEndContext extends AcpContext {
   /** The ACP `stopReason` of the reply. */
   stopReason: string;
@@ -198,6 +224,12 @@ export interface AcpTransformer {
       previous?: AcpToolCallSnapshot;
     },
   ): AcpToolCallSnapshot;
+  /**
+   * Attaches to an opened ACP session runtime to observe turn lifecycle and push vendor updates
+   * (such as out-of-band retry/backoff status). Called once per opened runtime, never during catalog
+   * discovery.
+   */
+  sessionAttach?(context: AcpSessionAttachContext): AcpSessionObserver | null | undefined;
   /**
    * Inspects an agent reply that resolved without being canceled, before Paseo accepts it.
    * Return `{ state: "failed", error }` to report it as a failure. It can run more than once

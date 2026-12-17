@@ -40,8 +40,10 @@ import type {
   AcpConfigChange,
   AcpConfigureContext,
   AcpRequest,
+  AcpSessionObserver,
   AcpToolCallSnapshot,
   AcpTransformer,
+  AcpTurnActivity,
   AcpTurnEndContext,
   AcpVendorUpdate,
   RunAcpProviderOptions,
@@ -633,6 +635,11 @@ class AcpRuntime {
   agentCapabilities: AgentCapabilities = {};
   nativeSessionId = "";
   private readonly child: ChildProcessWithoutNullStreams | null;
+  private readonly childEnv: Readonly<Record<string, string | undefined>>;
+  private readonly sessionObservers: AcpSessionObserver[] = [];
+  private observersDetached = false;
+  private finalizingObserverTurn = false;
+  private activeObserverTurnId: string | null = null;
   private emit: (event: ProviderEvent) => void;
   private readonly messages = new Map<string, string>();
   private readonly toolCalls = new Map<string, AcpToolCallState>();
@@ -695,6 +702,7 @@ class AcpRuntime {
   static async start(options: StartRuntimeOptions): Promise<AcpRuntime> {
     options.signal?.throwIfAborted();
     let child: ChildProcessWithoutNullStreams | null = null;
+    let childEnv: Readonly<Record<string, string | undefined>> = options.env ?? {};
     let spawnFailure: Promise<never> | null = null;
     let stream: Stream;
     let closeConnector: (options?: {
@@ -712,10 +720,11 @@ class AcpRuntime {
         args: options.options.command.slice(1),
         env: process.env,
       };
+      childEnv = { ...launch.env, ...options.env };
       child = spawnProcess(launch.command, launch.args, {
         wrap: options.wrap,
         cwd: options.cwd,
-        env: { ...launch.env, ...options.env },
+        env: childEnv,
         stdio: "pipe",
       });
       spawnFailure = new Promise<never>((_resolve, reject) => child!.once("error", reject));
@@ -731,7 +740,14 @@ class AcpRuntime {
       closeConnector = owned.close;
       whenConnectorClosed = owned.whenClosed;
     }
-    const runtime = new AcpRuntime(stream, child, closeConnector, whenConnectorClosed, options);
+    const runtime = new AcpRuntime(
+      stream,
+      child,
+      childEnv,
+      closeConnector,
+      whenConnectorClosed,
+      options,
+    );
     onPartialWireRead = () => runtime.notePartialWireRead();
     onStreamLimit = (error) => runtime.handleStreamLimit(error);
     // Closing ends the transport, which fails the pending initialize below.
@@ -767,11 +783,13 @@ class AcpRuntime {
   private constructor(
     stream: Stream,
     child: ChildProcessWithoutNullStreams | null,
+    childEnv: Readonly<Record<string, string | undefined>>,
     closeConnector: (options?: { force?: boolean; timeoutMs?: number }) => Promise<void>,
     whenConnectorClosed: () => Promise<void> | null,
     private readonly options: StartRuntimeOptions,
   ) {
     this.child = child;
+    this.childEnv = childEnv;
     this.closeConnector = closeConnector;
     this.whenConnectorClosed = whenConnectorClosed;
     this.emit = options.emit;
@@ -805,6 +823,8 @@ class AcpRuntime {
       const message = describeError(error);
       this.processFailed = true;
       this.processFailureMessage = message;
+      this.notifyTurnEnd("failed", { message });
+      this.detachSessionObservers();
       this.settlePendingWork(message);
       if (this.closing || !this.nativeSessionId) return;
       this.emit({
@@ -902,6 +922,7 @@ class AcpRuntime {
     });
     this.emitConfig();
     await this.finishSessionOpen(isConnectionClosed);
+    this.attachSessionObservers();
     this.canReopen =
       input.config.persist &&
       this.agentCapabilities.loadSession === true &&
@@ -1031,6 +1052,7 @@ class AcpRuntime {
       turnId,
       state: "started",
     });
+    this.notifyTurnStart(turnId);
     const activePrompt: ActivePrompt = {
       turnId,
       settled: Promise.resolve(),
@@ -1167,6 +1189,7 @@ class AcpRuntime {
     this.finishPromptTurn(turnId, "canceled", undefined, {
       suppressTrailingToolEcho: true,
     });
+    this.detachSessionObservers();
     if (emitRetired) this.options.onRetired?.(error);
   }
 
@@ -1455,6 +1478,7 @@ class AcpRuntime {
   close(options?: { force?: boolean; timeoutMs?: number; killGraceMs?: number }): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closing = true;
+    if (!this.pendingRetirement) this.detachSessionObservers();
     const promise = this.closeInternal(options).catch((error) => {
       if (this.closePromise === promise) this.closePromise = null;
       throw error;
@@ -1886,6 +1910,13 @@ class AcpRuntime {
       this.recordLastAssistantMessage(
         update.sessionUpdate === "agent_message_chunk" ? text : undefined,
       );
+      if (this.replayWindow === null && this.activePrompt !== null) {
+        this.notifyTurnActivity({
+          kind: update.sessionUpdate === "agent_message_chunk" ? "assistant_message" : "reasoning",
+          text,
+          delta: update.content.text,
+        });
+      }
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
@@ -2126,6 +2157,12 @@ class AcpRuntime {
     this.recordLastAssistantMessage(undefined);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
     if (this.replayWindow === null) {
+      if (
+        this.activePrompt !== null &&
+        (update.sessionUpdate === "tool_call" || tool === undefined)
+      ) {
+        this.notifyTurnActivity({ kind: "tool_call" });
+      }
       if (isOpen) this.liveOpenToolIds.add(snapshot.id);
       else this.liveOpenToolIds.delete(snapshot.id);
     }
@@ -2141,6 +2178,89 @@ class AcpRuntime {
 
   private includesToolCall(snapshot: AcpToolCallSnapshot): boolean {
     return this.options.options.acpOptions?.includeToolCall?.(snapshot) ?? true;
+  }
+
+  private attachSessionObservers(): void {
+    if (this.observersDetached || this.sessionObservers.length > 0) return;
+    const context = {
+      sessionId: this.options.boundarySessionId,
+      nativeSessionId: this.nativeSessionId,
+      ...(this.child?.pid !== undefined ? { pid: this.child.pid } : {}),
+      env: this.childEnv,
+      emit: (update: AcpVendorUpdate) => {
+        if (this.observersDetached) return;
+        if (
+          !this.finalizingObserverTurn &&
+          (this.closing || this.processFailed || this.retirementFinalized)
+        ) {
+          return;
+        }
+        this.emitVendorUpdate(update);
+      },
+    };
+    for (const transformer of this.transformers) {
+      if (!transformer.sessionAttach) continue;
+      try {
+        const observer = transformer.sessionAttach(context);
+        if (observer) this.sessionObservers.push(observer);
+      } catch {
+        // Optional session observers are best-effort and must not break session startup.
+      }
+    }
+  }
+
+  private detachSessionObservers(): void {
+    if (this.observersDetached) return;
+    this.observersDetached = true;
+    this.activeObserverTurnId = null;
+    const observers = this.sessionObservers.splice(0);
+    for (const observer of observers) {
+      try {
+        observer.close?.();
+      } catch {
+        // Ignore cleanup errors on shutdown.
+      }
+    }
+  }
+
+  private notifyTurnStart(turnId: string): void {
+    if (this.observersDetached) return;
+    this.activeObserverTurnId = turnId;
+    for (const observer of this.sessionObservers) {
+      try {
+        observer.onTurnStart?.(turnId);
+      } catch {
+        // Best-effort observer hook.
+      }
+    }
+  }
+
+  private notifyTurnActivity(activity: AcpTurnActivity): void {
+    if (this.observersDetached || this.activeObserverTurnId === null) return;
+    for (const observer of this.sessionObservers) {
+      try {
+        observer.onTurnActivity?.(activity);
+      } catch {
+        // Best-effort observer hook.
+      }
+    }
+  }
+
+  private notifyTurnEnd(state: "completed" | "failed" | "canceled", error?: ProviderError): void {
+    if (this.observersDetached || this.activeObserverTurnId === null) return;
+    this.activeObserverTurnId = null;
+    this.finalizingObserverTurn = true;
+    try {
+      for (const observer of this.sessionObservers) {
+        try {
+          observer.onTurnEnd?.(state, error);
+        } catch {
+          // Best-effort observer hook.
+        }
+      }
+    } finally {
+      this.finalizingObserverTurn = false;
+    }
   }
 
   private vendorNotification(method: string, params: unknown): void {
@@ -2225,6 +2345,8 @@ class AcpRuntime {
     if (this.closing || this.processFailed) return;
     this.processFailed = true;
     this.processFailureMessage = message;
+    this.notifyTurnEnd("failed", { message });
+    this.detachSessionObservers();
     const wasIdle = !this.hadWorkAtTransportClose && !this.hasPendingWork();
     // A clean close lets the host reopen the session on the next prompt.
     if (
@@ -2280,6 +2402,7 @@ class AcpRuntime {
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
     this.fallbackChunkIds.clear();
+    this.notifyTurnEnd(state, error);
     this.terminalizeTransientItems(state, options);
     this.finishTurnPermissions(turnId);
     if (state === "failed") {

@@ -10,6 +10,7 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { mapToolCall } from "./tool-calls.js";
+import { createAgyRetryBackoffObserver, type AgyRetryBackoffOptions } from "./retry-backoff.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -76,57 +77,62 @@ function decorateModes(modes: readonly ProviderMode[]): ProviderMode[] {
   });
 }
 
-const antigravity: AcpTransformer = {
-  discover(catalog) {
-    return { ...catalog, modes: decorateModes(catalog.modes) };
-  },
-  config(state) {
-    return { ...state, modes: decorateModes(state.modes) };
-  },
-  command(command) {
-    return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
-  },
-  toolCall: mapToolCall,
-  turnEnd({ stopReason, lastAssistantMessage }) {
-    if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
-    const match =
-      trailingExecutorError.exec(lastAssistantMessage) ??
-      standaloneExecutorError.exec(lastAssistantMessage);
-    return match ? { state: "failed", error: { message: match[1] } } : null;
-  },
-  sessionOpen({ persistence, systemPrompt, agentMetadata }) {
-    // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
-    const saved = legacySession.safeParse(persistence);
-    return {
-      sessionId: saved.success ? saved.data.data.conversationId : undefined,
-      metadata:
-        systemPrompt && systemPromptCapability.safeParse(agentMetadata).success
-          ? { antigravity: { systemPrompt: { append: systemPrompt } } }
-          : undefined,
-    };
-  },
-  async configure(change, { apply, catalog }) {
-    // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
-    if (change.target === "model" && change.value) {
-      const legacyModel = /^(.*)-(xhigh|high|medium|low|minimal)$/.exec(change.value);
-      if (legacyModel) {
-        const { models } = catalog();
-        const [, model, effort] = legacyModel;
-        if (
-          !models.some((option) => option.id === change.value) &&
-          models.some((option) => option.id === model)
-        ) {
-          await apply({ target: "model", value: model });
-          if (catalog().thinkingOptions?.some((option) => option.id === effort)) {
-            await apply({ target: "thinking", value: effort });
+function createAntigravityTransformer(options?: AgyRetryBackoffOptions): AcpTransformer {
+  return {
+    discover(catalog) {
+      return { ...catalog, modes: decorateModes(catalog.modes) };
+    },
+    config(state) {
+      return { ...state, modes: decorateModes(state.modes) };
+    },
+    command(command) {
+      return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
+    },
+    toolCall: mapToolCall,
+    sessionAttach(context) {
+      return createAgyRetryBackoffObserver(context, options);
+    },
+    turnEnd({ stopReason, lastAssistantMessage }) {
+      if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
+      const match =
+        trailingExecutorError.exec(lastAssistantMessage) ??
+        standaloneExecutorError.exec(lastAssistantMessage);
+      return match ? { state: "failed", error: { message: match[1] } } : null;
+    },
+    sessionOpen({ persistence, systemPrompt, agentMetadata }) {
+      // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
+      const saved = legacySession.safeParse(persistence);
+      return {
+        sessionId: saved.success ? saved.data.data.conversationId : undefined,
+        metadata:
+          systemPrompt && systemPromptCapability.safeParse(agentMetadata).success
+            ? { antigravity: { systemPrompt: { append: systemPrompt } } }
+            : undefined,
+      };
+    },
+    async configure(change, { apply, catalog }) {
+      // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
+      if (change.target === "model" && change.value) {
+        const legacyModel = /^(.*)-(xhigh|high|medium|low|minimal)$/.exec(change.value);
+        if (legacyModel) {
+          const { models } = catalog();
+          const [, model, effort] = legacyModel;
+          if (
+            !models.some((option) => option.id === change.value) &&
+            models.some((option) => option.id === model)
+          ) {
+            await apply({ target: "model", value: model });
+            if (catalog().thinkingOptions?.some((option) => option.id === effort)) {
+              await apply({ target: "thinking", value: effort });
+            }
+            return "handled";
           }
-          return "handled";
         }
       }
-    }
-    return "pass";
-  },
-};
+      return "pass";
+    },
+  };
+}
 
 const MIN_AGY_VERSION = [1, 5, 1] as const;
 const MIN_AGY_VERSION_LABEL = "1.5.1";
@@ -234,7 +240,9 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
 const relayedSubagentToolCallId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
 
-export function createAntigravityProvider(): ProviderRegistration {
+export function createAntigravityProvider(
+  retryBackoff?: AgyRetryBackoffOptions,
+): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
     label: "Antigravity",
@@ -268,7 +276,7 @@ export function createAntigravityProvider(): ProviderRegistration {
         default: true,
       },
     },
-    transformers: [antigravity],
+    transformers: [createAntigravityTransformer(retryBackoff)],
   });
   return {
     ...provider,

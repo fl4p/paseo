@@ -10201,3 +10201,115 @@ describe("runAcpProvider MCP tool identity", () => {
     expect(permission).toMatchObject({ request: { name: "vendor.ping", mcp: presented } });
   });
 });
+
+describe("sessionAttach observer contract", () => {
+  it("attaches only to opened sessions, notifies on new tool calls and chunks, isolates throws, and gates emit after close", async () => {
+    const harness = connectorHarness({
+      promptUpdates: () => [
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "t1",
+          title: "Run check",
+          status: "in_progress",
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "t1",
+          status: "completed",
+        },
+        textChunk("Done"),
+      ],
+    });
+    const log: string[] = [];
+    let capturedEmit:
+      | ((update: { type: "notice"; notice: { level: "info"; message: string } }) => void)
+      | null = null;
+    let attachCount = 0;
+    let closeCount = 0;
+
+    const registration = runAcpProvider({
+      id: "observer-acp",
+      label: "Observer ACP",
+      connector: harness.connector,
+      transformers: [
+        {
+          sessionAttach() {
+            throw new Error("boom in broken observer");
+          },
+        },
+        {
+          sessionAttach(context) {
+            attachCount += 1;
+            capturedEmit = context.emit;
+            return {
+              onTurnStart(turnId) {
+                log.push(`start:${turnId}`);
+              },
+              onTurnActivity(activity) {
+                log.push(
+                  activity.kind === "tool_call"
+                    ? "activity:tool_call"
+                    : `activity:${activity.kind}:${activity.delta}`,
+                );
+              },
+              onTurnEnd(state) {
+                log.push(`end:${state}`);
+              },
+              close() {
+                closeCount += 1;
+              },
+            };
+          },
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      // Discovery must not invoke sessionAttach.
+      await connection.send({ type: "catalog", requestId: "cat-1" });
+      await waitForEvent(events, (event) => event.type === "catalog");
+      expect(attachCount).toBe(0);
+
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(attachCount).toBe(1);
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "obs-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Hi" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:obs-turn" &&
+          event.state === "completed",
+      );
+
+      // tool_call_update must not fire an extra activity event after the initial tool_call.
+      expect(log).toEqual([
+        "start:acp:obs-turn",
+        "activity:tool_call",
+        "activity:assistant_message:Done",
+        "end:completed",
+      ]);
+    } finally {
+      await connection.close();
+    }
+
+    expect(closeCount).toBe(1);
+    const countAfterClose = events.length;
+    capturedEmit?.({ type: "notice", notice: { level: "info", message: "late" } });
+    expect(events).toHaveLength(countAfterClose);
+  });
+});
