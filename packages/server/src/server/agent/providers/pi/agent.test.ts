@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -155,24 +156,51 @@ function parseEntryCapture(notification: string): unknown {
 
 async function loadPaseoExtensionListeners(
   extensionPath: string,
-  registerMcpServer: (name: string, config: unknown) => void = () => undefined,
-): Promise<Map<string, PaseoExtensionListener>> {
+  registerMcpServer: ((name: string, config: unknown) => void) | null = () => undefined,
+): Promise<{
+  listeners: Map<string, PaseoExtensionListener>;
+  commands: string[];
+  commandHandlers: Map<string, (args: string) => Promise<void>>;
+  events: PaseoExtensionEventBus;
+}> {
   const listeners = new Map<string, PaseoExtensionListener>();
+  const commands: string[] = [];
+  const commandHandlers = new Map<string, (args: string) => Promise<void>>();
+  const eventHandlers = new Map<string, Array<(data: unknown) => void>>();
+  const events: PaseoExtensionEventBus = {
+    on: (channel, handler) => {
+      eventHandlers.set(channel, [...(eventHandlers.get(channel) ?? []), handler]);
+    },
+    emit: (channel, data) => {
+      for (const handler of eventHandlers.get(channel) ?? []) handler(data);
+    },
+  };
   const extension = (await import(pathToFileURL(extensionPath).href)) as {
     default: (piApi: {
       on: (event: string, listener: PaseoExtensionListener) => void;
-      events: { on: () => void };
-      registerCommand: () => void;
-      registerMcpServer: (name: string, config: unknown) => void;
+      events: PaseoExtensionEventBus;
+      registerCommand: (
+        name: string,
+        options: { handler: (args: string) => Promise<void> },
+      ) => void;
+      registerMcpServer?: (name: string, config: unknown) => void;
     }) => void;
   };
   extension.default({
     on: (event, listener) => listeners.set(event, listener),
-    events: { on: () => undefined },
-    registerCommand: () => undefined,
-    registerMcpServer,
+    events,
+    registerCommand: (name, options) => {
+      commands.push(name);
+      commandHandlers.set(name, options.handler);
+    },
+    ...(registerMcpServer ? { registerMcpServer } : {}),
   });
-  return listeners;
+  return { listeners, commands, commandHandlers, events };
+}
+
+interface PaseoExtensionEventBus {
+  on: (channel: string, handler: (data: unknown) => void) => void;
+  emit: (channel: string, data: unknown) => void;
 }
 
 async function readRegisteredMcpServers(extensionPath: string): Promise<Record<string, unknown>> {
@@ -187,7 +215,7 @@ async function applyPaseoExtensionSystemPrompt(
   extensionPath: string,
   systemPrompt: string,
 ): Promise<string | undefined> {
-  const listeners = await loadPaseoExtensionListeners(extensionPath);
+  const { listeners } = await loadPaseoExtensionListeners(extensionPath);
   const result = await listeners.get("before_agent_start")?.({ systemPrompt });
   return (result as { systemPrompt?: string } | undefined)?.systemPrompt;
 }
@@ -393,6 +421,10 @@ class SessionEvents {
       }
       return [];
     });
+  }
+
+  backgroundWorkEvents() {
+    return this.events.flatMap((event) => (event.type === "background_work" ? [event.items] : []));
   }
 
   eventTypes(): AgentStreamEvent["type"][] {
@@ -2711,7 +2743,7 @@ describe("PiRpcAgentSession", () => {
     const session = await client.createSession(createConfig());
     const extensionPath = pi.recordedLaunches[0]?.extensionPaths[0];
     expect(extensionPath).toBeDefined();
-    const listeners = await loadPaseoExtensionListeners(extensionPath!);
+    const { listeners } = await loadPaseoExtensionListeners(extensionPath!);
     const submittedMessage = { role: "user", content: "new prompt" };
     const entries: Array<{
       type: string;
@@ -2755,7 +2787,9 @@ describe("PiRpcAgentSession", () => {
     const pi = new FakePi();
     const session = await createClient(pi).createSession(createConfig());
     onTestFinished(() => session.close());
-    const listeners = await loadPaseoExtensionListeners(pi.recordedLaunches[0]!.extensionPaths[0]!);
+    const { listeners } = await loadPaseoExtensionListeners(
+      pi.recordedLaunches[0]!.extensionPaths[0]!,
+    );
     // "abandoned" was rewound; "two" was sent from the same parent afterwards.
     const entries = [
       piUserEntry({ id: "one", parentId: null, text: "first" }),
@@ -2785,6 +2819,39 @@ describe("PiRpcAgentSession", () => {
         ],
       },
     ]);
+  });
+
+  test("relays Pi extension background work and stop requests", async () => {
+    const pi = new FakePi();
+    const session = await createClient(pi).createSession(createConfig());
+    onTestFinished(() => session.close());
+    const { listeners, commandHandlers, events } = await loadPaseoExtensionListeners(
+      pi.recordedLaunches[0]!.extensionPaths[0]!,
+    );
+    const statuses: Array<[string, string]> = [];
+    const context = {
+      sessionManager: { getEntries: () => [] },
+      ui: {
+        notify: () => undefined,
+        setStatus: (key: string, text: string) => statuses.push([key, text]),
+      },
+    };
+    const stopRequests: unknown[] = [];
+    events.on("paseo:background-work:stop", (data) => stopRequests.push(data));
+    const snapshot = { items: [{ id: "bg_1", kind: "shell", command: "npm test" }] };
+
+    // Published before session_start, so it is held until there is a UI context.
+    events.emit("paseo:background-work", snapshot);
+    await listeners.get("session_start")?.({}, context);
+    events.emit("paseo:background-work", { items: [] });
+    const payload = Buffer.from(JSON.stringify({ id: "bg_1" })).toString("base64url");
+    await commandHandlers.get("paseo_background_work_stop")?.(payload);
+
+    expect(statuses).toEqual([
+      ["paseo:background-work", JSON.stringify(snapshot)],
+      ["paseo:background-work", JSON.stringify({ items: [] })],
+    ]);
+    expect(stopRequests).toEqual([{ id: "bg_1" }]);
   });
 
   test("appends agent and daemon prompts after Pi's discovered system prompt", async () => {
@@ -5259,6 +5326,40 @@ test("pi runtime safety protects queued replies and runtime-owned activity", asy
   expect(await session.canStopRuntime!()).toBe(true);
   native.getStateError = new Error("Unable to prove idle");
   await expect(session.canStopRuntime!()).rejects.toThrow("Unable to prove idle");
+});
+
+test("pi reports extension background work and stops it through the integration extension", async () => {
+  const { pi, session, events } = await createSession();
+  onTestFinished(() => session.close());
+  const native = pi.latestSession();
+  const publish = (items: unknown[]) =>
+    native.emit({
+      type: "extension_ui_request",
+      id: randomUUID(),
+      method: "setStatus",
+      statusKey: "paseo:background-work",
+      statusText: JSON.stringify({ items }),
+    });
+
+  publish([{ id: "bg_1", kind: "shell", command: "npm run dev", canStop: true }]);
+
+  expect(events.backgroundWorkEvents()).toEqual([
+    [{ id: "bg_1", kind: "shell", description: null, command: "npm run dev", canStop: true }],
+  ]);
+  expect(await session.canStopRuntime!()).toBe(false);
+
+  const stopped = session.stopBackgroundWork!("bg_1");
+  await flushTurnScheduling();
+  const stopCommand = native.prompts.at(-1)?.message ?? "";
+  expect(stopCommand.startsWith("/paseo_background_work_stop ")).toBe(true);
+  expect(JSON.parse(Buffer.from(stopCommand.split(" ")[1]!, "base64url").toString("utf8"))).toEqual(
+    { id: "bg_1" },
+  );
+  publish([]);
+
+  await stopped;
+  expect(await session.canStopRuntime!()).toBe(true);
+  expect(events.timelineItems()).toEqual([]);
 });
 
 test("pi runtime safety lets idle cleanup collect a runtime whose process exited", async () => {
