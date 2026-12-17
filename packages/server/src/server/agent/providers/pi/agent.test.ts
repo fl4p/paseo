@@ -20,6 +20,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { PiProviderOptionsSchema, PiRpcAgentClient, PiRpcAgentSession } from "./agent.js";
+import { piBackgroundStatePath } from "./runtime-safety.js";
 import { PiCliRuntime } from "./cli-runtime.js";
 import { FakePi } from "./test-utils/fake-pi.js";
 import { createPiExtensionHost } from "./extensions/index.js";
@@ -5267,6 +5268,28 @@ test("pi runtime safety lets idle cleanup collect a runtime whose process exited
   const native = runtime.latestSession();
   native.getStateError = new Error("Pi RPC process is closed");
   native.emit({ type: "process_exit", error: "Pi exited" });
+  expect(await session.canStopRuntime!()).toBe(true);
+});
+
+test("pi runtime safety protects active bash_background jobs persisted for the session", async () => {
+  const runtime = new FakePi();
+  const session = await createClient(runtime).createSession(createConfig());
+  onTestFinished(() => session.close());
+  expect(session.id).toBeTruthy();
+  const statePath = piBackgroundStatePath(session.id!);
+  const exitPath = `${statePath}.exit.json`;
+  onTestFinished(() => {
+    rmSync(statePath, { force: true });
+    rmSync(exitPath, { force: true });
+  });
+
+  expect(await session.canStopRuntime!()).toBe(true);
+  writeFileSync(exitPath, JSON.stringify({ code: 0, signal: null }));
+  writeFileSync(statePath, JSON.stringify([{ id: "bg-0", pid: 99999999, exitPath }]));
+  expect(await session.canStopRuntime!()).toBe(false);
+
+  rmSync(statePath, { force: true });
+  rmSync(exitPath, { force: true });
   expect(await session.canStopRuntime!()).toBe(true);
 });
 

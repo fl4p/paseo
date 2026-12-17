@@ -78,6 +78,10 @@ export class PiExtensionHost {
     this.followers.clear();
   }
 
+  hasActiveFollowers(): boolean {
+    return this.followers.size > 0;
+  }
+
   private readFollower(id: string, follower: Follower): Promise<void> {
     follower.pending = follower.pending
       .then(async () => {

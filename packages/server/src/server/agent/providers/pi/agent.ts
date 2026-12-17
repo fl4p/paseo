@@ -109,6 +109,7 @@ import {
 } from "./extension-ui-answer.js";
 import { resolveResumeProcessCwd } from "../resume-process-cwd.js";
 import { revertPiConversation } from "./rewind.js";
+import { hasActivePiBackgroundJobs } from "./runtime-safety.js";
 import { deleteForkedPiSession, forkPiSession, readPiCompactionSummary } from "./fork-session.js";
 import {
   copyPiSessionFileWithCwd,
@@ -1829,8 +1830,10 @@ export class PiRpcAgentSession implements AgentSession {
     // The Pi process exit was observed: getState() would throw "process is closed" on every
     // idle sweep and the dead runtime would never be collected.
     if (this.runtimeExit !== null) return true;
+    if (this.autonomousTurnId || this.extensionHost.hasActiveFollowers()) return false;
     const state = await this.runtimeSession.getState();
-    return !state.isStreaming && !state.isCompacting && state.pendingMessageCount === 0;
+    if (state.isStreaming || state.isCompacting || state.pendingMessageCount !== 0) return false;
+    return !(await hasActivePiBackgroundJobs(this.state.sessionId));
   }
 
   async close(): Promise<void> {
@@ -1872,12 +1875,13 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private cancelActiveTurnForTermination(): boolean {
-    if (!this.activeTurnId && !this.activeTurnStarted) {
+    if (!this.activeTurnId && !this.autonomousTurnId && !this.activeTurnStarted) {
       return false;
     }
     const turnId = this.activeTurnId ?? undefined;
     this.usagePoller.stopTurn();
     this.activeTurnId = null;
+    this.autonomousTurnId = null;
     this.activeClientMessageId = null;
     this.activeTurnStarted = false;
     this.activeTurnStartedEmitted = false;
